@@ -1,107 +1,126 @@
-const Database = require('better-sqlite3');
+const dns = require('dns');
+const { MongoClient } = require('mongodb');
 const fs = require('fs');
 const path = require('path');
 
+dns.setServers(['8.8.8.8', '1.1.1.1']);
+
 const dataDir = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
-fs.mkdirSync(dataDir, { recursive: true });
+const uri = process.env.MONGODB_URI;
+const databaseName = process.env.MONGODB_DB;
+const client = new MongoClient(uri || 'mongodb://127.0.0.1:27017', {
+  serverSelectionTimeoutMS: 10000,
+});
 
-const db = new Database(path.join(dataDir, 'unsaid.db'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS categories (
-  slug  TEXT PRIMARY KEY,
-  label TEXT NOT NULL,
-  emoji TEXT NOT NULL,
-  sort  INTEGER NOT NULL
-);
-
--- Stable internal author IDs. Account credentials and persistent sessions live separately.
-CREATE TABLE IF NOT EXISTS sessions (
-  id           INTEGER PRIMARY KEY,
-  token_hash   TEXT NOT NULL UNIQUE,
-  display_name TEXT NOT NULL,
-  created_at   INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS confessions (
-  id         INTEGER PRIMARY KEY,
-  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  category   TEXT NOT NULL REFERENCES categories(slug),
-  body       TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  edited_at  INTEGER,
-  status     TEXT NOT NULL DEFAULT 'visible' CHECK (status IN ('visible','removed'))
-);
-CREATE INDEX IF NOT EXISTS idx_conf_cat_time ON confessions(category, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_conf_time ON confessions(status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_conf_session ON confessions(session_id);
-
-CREATE TABLE IF NOT EXISTS comments (
-  id            INTEGER PRIMARY KEY,
-  confession_id INTEGER NOT NULL REFERENCES confessions(id) ON DELETE CASCADE,
-  session_id    INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  parent_id     INTEGER REFERENCES comments(id) ON DELETE CASCADE,
-  body          TEXT NOT NULL,
-  created_at    INTEGER NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'visible' CHECK (status IN ('visible','removed'))
-);
-CREATE INDEX IF NOT EXISTS idx_comments_conf ON comments(confession_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_comments_session ON comments(session_id);
-
--- The primary key makes duplicate reactions impossible: one reaction per session per confession.
-CREATE TABLE IF NOT EXISTS reactions (
-  confession_id INTEGER NOT NULL REFERENCES confessions(id) ON DELETE CASCADE,
-  session_id    INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  type          TEXT NOT NULL CHECK (type IN ('love','support','feel_you','heartbroken')),
-  created_at    INTEGER NOT NULL,
-  PRIMARY KEY (confession_id, session_id)
-);
-CREATE INDEX IF NOT EXISTS idx_reactions_session ON reactions(session_id, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS reports (
-  id          INTEGER PRIMARY KEY,
-  target_type TEXT NOT NULL CHECK (target_type IN ('confession','comment')),
-  target_id   INTEGER NOT NULL,
-  reason      TEXT NOT NULL,
-  details     TEXT,
-  reporter_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','actioned','dismissed','closed')),
-  created_at  INTEGER NOT NULL,
-  UNIQUE (target_type, target_id, reporter_id)
-);
-CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
-
-CREATE TABLE IF NOT EXISTS accounts (
-  id            INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-  username      TEXT NOT NULL,
-  username_key  TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
-  recovery_hash TEXT NOT NULL,
-  created_at    INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  id          INTEGER PRIMARY KEY,
-  token_hash  TEXT NOT NULL UNIQUE,
-  csrf_hash   TEXT NOT NULL,
-  user_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  created_at  INTEGER NOT NULL,
-  expires_at  INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
-`);
+let database;
 
 const CATEGORIES = [
-  ['love', 'Love', '❤️'],
-  ['secret', 'Secret', '🤫'],
-  ['heartbreak', 'Heartbreak', '💔'],
-  ['life_story', 'Life Story', '📖'],
-  ['friendship', 'Friendship', '🫂'],
-  ['regret', 'Regret', '💭'],
+  { slug: 'love', label: 'Love', emoji: '❤️', sort: 0 },
+  { slug: 'secret', label: 'Secret', emoji: '🤫', sort: 1 },
+  { slug: 'heartbreak', label: 'Heartbreak', emoji: '💔', sort: 2 },
+  { slug: 'life_story', label: 'Life Story', emoji: '📖', sort: 3 },
+  { slug: 'friendship', label: 'Friendship', emoji: '🫂', sort: 4 },
+  { slug: 'regret', label: 'Regret', emoji: '💭', sort: 5 },
+  { slug: 'fantasy', label: 'Fantasy', emoji: '✨', sort: 6 },
 ];
-const seed = db.prepare('INSERT OR IGNORE INTO categories (slug, label, emoji, sort) VALUES (?, ?, ?, ?)');
-CATEGORIES.forEach((c, i) => seed.run(...c, i));
 
-module.exports = { db, dataDir };
+async function connect() {
+  if (!uri) throw new Error('MONGODB_URI is required. Add your MongoDB Atlas connection string to .env.');
+  await client.connect();
+  database = client.db(databaseName || undefined);
+  try {
+    await database.createCollection('counters');
+  } catch (error) {
+    if (error.code !== 48) throw error;
+  }
+
+  await Promise.all([
+    database.collection('categories').createIndex({ slug: 1 }, { unique: true }),
+    database.collection('categories').createIndex({ sort: 1 }),
+    database.collection('sessions').createIndex({ id: 1 }, { unique: true }),
+    database.collection('sessions').createIndex({ tokenHash: 1 }, { unique: true }),
+    database.collection('confessions').createIndex({ id: 1 }, { unique: true }),
+    database.collection('confessions').createIndex({ category: 1, status: 1, createdAt: -1, id: -1 }),
+    database.collection('confessions').createIndex({ status: 1, createdAt: -1, id: -1 }),
+    database.collection('confessions').createIndex({ sessionId: 1, status: 1 }),
+    database.collection('confessions').createIndex({ dailyQuestionId: 1, status: 1, createdAt: -1 }),
+    database.collection('confessions').createIndex({ dailyQuestionId: 1, sessionId: 1, status: 1 }),
+    database.collection('daily_questions').createIndex({ id: 1 }, { unique: true }),
+    database.collection('daily_questions').createIndex({ scheduledDate: 1, active: 1 }),
+    database.collection('daily_questions').createIndex({ createdAt: -1 }),
+    database.collection('notifications').createIndex({ id: 1 }, { unique: true }),
+    database.collection('notifications').createIndex({ userId: 1, read: 1, createdAt: -1 }),
+    database.collection('notifications').createIndex({ userId: 1, createdAt: -1 }),
+    database.collection('notifications').createIndex({ userId: 1, dedupeKey: 1 }, { unique: true, sparse: true }),
+    database.collection('notifications').createIndex({ confessionId: 1 }),
+    database.collection('notifications').createIndex({ commentId: 1 }),
+    database.collection('comments').createIndex({ id: 1 }, { unique: true }),
+    database.collection('comments').createIndex({ confessionId: 1, status: 1, createdAt: 1, id: 1 }),
+    database.collection('comments').createIndex({ sessionId: 1, status: 1, createdAt: -1 }),
+    database.collection('comments').createIndex({ parentId: 1 }),
+    database.collection('reactions').createIndex({ confessionId: 1, sessionId: 1 }, { unique: true }),
+    database.collection('reactions').createIndex({ sessionId: 1, createdAt: -1 }),
+    database.collection('reactions').createIndex({ confessionId: 1, type: 1 }),
+    database.collection('bookmarks').createIndex({ confessionId: 1, sessionId: 1 }, { unique: true }),
+    database.collection('bookmarks').createIndex({ sessionId: 1, createdAt: -1 }),
+    database.collection('comment_reactions').createIndex({ commentId: 1, sessionId: 1 }, { unique: true }),
+    database.collection('comment_reactions').createIndex({ commentId: 1 }),
+    database.collection('poll_votes').createIndex({ confessionId: 1, sessionId: 1 }, { unique: true }),
+    database.collection('poll_votes').createIndex({ confessionId: 1, optionIndex: 1 }),
+    database.collection('mutes').createIndex({ sessionId: 1, mutedSessionId: 1 }, { unique: true }),
+    database.collection('mutes').createIndex({ sessionId: 1, createdAt: -1 }),
+    database.collection('reports').createIndex({ targetType: 1, targetId: 1, reporterId: 1 }, { unique: true }),
+    database.collection('reports').createIndex({ status: 1, targetType: 1, targetId: 1 }),
+    database.collection('accounts').createIndex({ id: 1 }, { unique: true }),
+    database.collection('accounts').createIndex({ usernameKey: 1 }, { unique: true }),
+    database.collection('auth_sessions').createIndex({ id: 1 }, { unique: true }),
+    database.collection('auth_sessions').createIndex({ tokenHash: 1 }, { unique: true }),
+    database.collection('auth_sessions').createIndex({ userId: 1 }),
+    database.collection('auth_sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+  ]);
+
+  await database.collection('categories').bulkWrite(CATEGORIES.map((category) => ({
+    updateOne: {
+      filter: { slug: category.slug },
+      update: { $setOnInsert: category },
+      upsert: true,
+    },
+  })));
+  return database;
+}
+
+function getDb() {
+  if (!database) throw new Error('MongoDB has not been connected.');
+  return database;
+}
+
+async function nextId(name, options = {}) {
+  const result = await getDb().collection('counters').findOneAndUpdate(
+    { _id: name },
+    { $inc: { sequence: 1 } },
+    { upsert: true, returnDocument: 'after', ...options },
+  );
+  return result.sequence;
+}
+
+async function withTransaction(operation) {
+  const session = client.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => {
+      result = await operation(session);
+    });
+    return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
+module.exports = {
+  client,
+  connect,
+  dataDir,
+  getDb,
+  nextId,
+  withTransaction,
+};
