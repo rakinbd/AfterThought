@@ -1,0 +1,1819 @@
+(() => {
+'use strict';
+
+/* ---------- Basics ---------- */
+const store = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
+  del: (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+};
+const KEY = { legacyToken: 'unsaid.token', legacyName: 'unsaid.name', draft: 'unsaid.draft', skipDq: 'unsaid.skipDq' };
+const st = {
+  name: null, username: null, isAdmin: false, recoveryCode: null, next: null, unread: 0,
+  dailyQuestion: null,
+  notifFilter: 'all',
+  feed: { sort: 'liked', category: 'love' },
+  explore: { q: '', category: '', sort: 'liked' },
+  detailSort: 'oldest',
+  contactEmail: '',
+};
+let CATS = [];
+let CATMAP = {};
+let navId = 0;
+const REACTIONS = [['love', '❤️', 'Love'], ['support', '🫂', 'Support'], ['feel_you', '🥺', 'Feel you'], ['heartbroken', '💔', 'Heartbroken'], ['haha', '😂', 'Haha']];
+const REASONS = [
+  ['inappropriate', 'Inappropriate confession'], ['harassment', 'Harassment or bullying'], ['hate', 'Hate speech'],
+  ['spam', 'Spam'], ['personal_info', 'Personal information exposed'], ['threat', 'Threatening or harmful content'],
+];
+const chars = (s) => [...s].length;
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (s, r = document) => r.querySelector(s);
+
+const ICONS = {
+  home: '<path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  share: '<path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>',
+  bookmark: '<path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1z"/>',
+  download: '<path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 19h14"/>',
+  flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  comment: '<path d="M20 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  'arrow-left': '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  heart: '<path d="M12 21s-7-4.35-9.33-8.36A5.6 5.6 0 0 1 12 6.09a5.6 5.6 0 0 1 9.33 6.55C19 16.65 12 21 12 21z"/>',
+  check: '<path d="M6 12.5l4 4L18 8.5"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
+  'alert-triangle': '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+  'chevron-right': '<path d="M9 6l6 6-6 6"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  'help-circle': '<circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  lightbulb: '<path d="M9 18h6M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 5c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/>',
+  shield: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/>',
+};
+function icon(name, size = 20) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('width', size);
+  s.setAttribute('height', size);
+  s.setAttribute('fill', 'none');
+  s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '1.8');
+  s.setAttribute('stroke-linecap', 'round');
+  s.setAttribute('stroke-linejoin', 'round');
+  s.setAttribute('class', 'ico');
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = ICONS[name]; // static strings only
+  return s;
+}
+
+function ago(ms) {
+  const s = Math.max(1, Math.floor((Date.now() - ms) / 1000));
+  if (s < 60) return 'just now';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + 'm ago';
+  const hr = Math.floor(m / 60);
+  if (hr < 24) return hr + 'h ago';
+  const d = Math.floor(hr / 24);
+  if (d < 30) return d + 'd ago';
+  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function toast(msg) {
+  const t = h('div', { class: 'toast', role: 'status' }, msg);
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), 3400);
+}
+const fail = (e) => { if (!e.silent) toast(e.message || 'Something went wrong. Try again.'); };
+
+function endSession() {
+  store.del(KEY.legacyToken); store.del(KEY.legacyName);
+  st.name = null; st.username = null; st.isAdmin = false; st.recoveryCode = null;
+}
+
+function cookie(name) {
+  const part = document.cookie.split(';').map((item) => item.trim()).find((item) => item.startsWith(name + '='));
+  return part ? decodeURIComponent(part.slice(name.length + 1)) : '';
+}
+
+async function api(path, { method = 'GET', body, auth = true } = {}) {
+  let res;
+  try {
+    res = await fetch('/api' + path, {
+      method,
+      credentials: 'same-origin',
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(auth && method !== 'GET' ? { 'X-CSRF-Token': cookie('confess_csrf') } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error('Can\'t reach the server. Check your connection and try again.');
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* empty */ }
+  if (res.status === 401 && auth) {
+    endSession();
+    toast('Your session ended. Please sign in again.');
+    if (!/^#\/(login|register|forgot|recovery-code|)$/.test(location.hash)) st.next = location.hash;
+    location.hash = '#/login';
+    const err = new Error('unauthorized'); err.silent = true; throw err;
+  }
+  if (!res.ok) {
+    const error = new Error((data && data.error) || 'Something went wrong. Try again.');
+    error.status = res.status;
+    throw error;
+  }
+  return data;
+}
+
+/* ---------- Small components ---------- */
+const seal = (sm = false) => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'seal-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const ghost = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  ghost.setAttribute('d', 'M12 2.8a7.4 7.4 0 0 0-7.4 7.4v9.2c0 .55.64.85 1.06.5l1.57-1.3 1.57 1.3a.78.78 0 0 0 1.02 0l1.66-1.35 1.66 1.35a.78.78 0 0 0 1.02 0l1.57-1.3 1.57 1.3c.42.35 1.06.05 1.06-.5v-9.2A7.4 7.4 0 0 0 12 2.8Z');
+  ghost.setAttribute('fill', 'currentColor');
+  const leftEye = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  leftEye.setAttribute('cx', '9');
+  leftEye.setAttribute('cy', '10.5');
+  leftEye.setAttribute('r', '1.15');
+  leftEye.setAttribute('fill', '#593573');
+  const rightEye = leftEye.cloneNode();
+  rightEye.setAttribute('cx', '15');
+  svg.append(ghost, leftEye, rightEye);
+  return h('span', { class: 'seal' + (sm ? ' sm' : ''), 'aria-hidden': 'true' }, svg);
+};
+const catPill = (slug) => { const c = CATMAP[slug] || { emoji: '', label: slug }; return h('span', { class: 'pill' }, `${c.emoji} ${c.label}`); };
+
+function tabBar(items, get, set, cls = 'tabs') {
+  const chip = cls === 'chips';
+  const el = h('div', { class: cls, role: chip ? 'radiogroup' : 'tablist' });
+  const paint = () => el.replaceChildren(...items.map(([k, label]) => {
+    const on = get() === k;
+    return h('button', {
+      type: 'button', class: on ? 'on' : '', role: chip ? 'radio' : 'tab', [chip ? 'aria-checked' : 'aria-selected']: String(on),
+      onclick: () => { if (get() === k) return; set(k); paint(); },
+    }, label);
+  }));
+  paint();
+  return el;
+}
+
+function openModal({ title, content, actions = [], onClose }) {
+  const prev = document.activeElement;
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+    if (prev && prev.focus) prev.focus();
+    if (onClose) onClose();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay) close(); } },
+    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('h2', {}, title), content,
+      h('div', { class: 'modal-actions' }, actions.map((a) => h('button', {
+        class: 'btn ' + (a.kind || 'ghost'), type: 'button',
+        onclick: async (ev) => {
+          if (!a.onClick) return close();
+          const b = ev.currentTarget; b.disabled = true;
+          try { await a.onClick(close); } catch (e) { fail(e); } finally { b.disabled = false; }
+        },
+      }, a.label)))));
+  document.body.append(overlay);
+  document.addEventListener('keydown', onKey);
+  const f = overlay.querySelector('textarea,input,.btn.primary,.btn.danger');
+  if (f) f.focus();
+  return close;
+}
+
+function confirmDialog(title, text, label = 'Delete') {
+  return new Promise((resolve) => {
+    openModal({
+      title, content: h('p', { class: 'muted' }, text), onClose: () => resolve(false),
+      actions: [{ label: 'Cancel' }, { label, kind: 'danger', onClick: async (close) => { resolve(true); close(); } }],
+    });
+  });
+}
+
+function reportDialog(type, id) {
+  let reason = '';
+  const details = h('textarea', { class: 'input', rows: 3, maxlength: 300, placeholder: 'Add details (optional)', 'aria-label': 'Report details' });
+  const list = h('div', { class: 'radio-list' }, REASONS.map(([v, l]) => h('label', { class: 'radio' },
+    h('input', { type: 'radio', name: 'reason', value: v, onchange: () => { reason = v; } }), h('span', {}, l))));
+  openModal({
+    title: `Report this ${type}`,
+    content: h('div', {}, list, details),
+    actions: [{ label: 'Cancel' }, {
+      label: 'Send report', kind: 'primary',
+      onClick: async (close) => {
+        if (!reason) { toast('Choose a reason first.'); return; }
+        await api('/reports', { method: 'POST', body: { targetType: type, targetId: id, reason, details: details.value } });
+        close(); toast('Report sent. A moderator will review it.');
+      },
+    }],
+  });
+}
+
+const ENVELOPE = '<svg viewBox="0 0 120 90" fill="none" aria-hidden="true"><rect x="10" y="20" width="100" height="62" rx="8" fill="var(--art-paper)" stroke="var(--art-line)" stroke-width="2"/><path d="M12 24l48 34 48-34" stroke="var(--art-line)" stroke-width="2" stroke-linejoin="round"/><circle cx="60" cy="52" r="11" fill="var(--accent)"/><circle cx="60" cy="52" r="6.5" stroke="var(--on-accent)" stroke-opacity=".35" stroke-width="2"/></svg>';
+function emptyState(title, text, cta) {
+  const art = h('div'); art.innerHTML = ENVELOPE;
+  return h('div', { class: 'empty' }, art, h('h3', {}, title), h('p', {}, text), cta && h('a', { class: 'btn primary', href: cta[1] }, cta[0]));
+}
+
+/* ---------- Story card ---------- */
+function downloadStoryCard(c) {
+  const size = 1080;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  const grad = ctx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#140914');
+  grad.addColorStop(0.55, '#221423');
+  grad.addColorStop(1, '#0B080E');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const glow = ctx.createRadialGradient(size * 0.82, size * 0.18, 40, size * 0.82, size * 0.18, 460);
+  glow.addColorStop(0, 'rgba(184, 61, 101, 0.28)');
+  glow.addColorStop(1, 'rgba(184, 61, 101, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, size, size);
+
+  const pad = 88;
+  ctx.strokeStyle = 'rgba(239, 195, 212, 0.22)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(pad - 24, pad - 24, size - (pad - 24) * 2, size - (pad - 24) * 2, 34);
+  ctx.stroke();
+
+  ctx.fillStyle = '#F0A0B7';
+  ctx.font = '700 34px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText('Afterthought', pad + 18, pad + 42);
+
+  const cat = CATMAP[c.category] || { emoji: '', label: c.category };
+  ctx.fillStyle = '#C6B4BF';
+  ctx.font = '600 26px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(`${cat.emoji} ${cat.label}`, pad + 18, pad + 90);
+
+  ctx.fillStyle = '#F8EFF2';
+  const text = c.sensitive ? 'Sensitive confession — read on Afterthought.' : c.body;
+  const maxWidth = size - (pad + 18) * 2;
+  const words = text.split(/\s+/);
+  const lines = [];
+  let line = '';
+  const fontSize = text.length > 340 ? 32 : text.length > 180 ? 38 : 44;
+  ctx.font = `500 ${fontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  const lineHeight = Math.round(fontSize * 1.42);
+  const visibleLines = lines.slice(0, 11);
+  if (lines.length > 11) visibleLines[10] = visibleLines[10].replace(/\s+\S*$/, '') + '…';
+  const startY = Math.max(pad + 190, (size - visibleLines.length * lineHeight) / 2);
+  visibleLines.forEach((l, i) => ctx.fillText(l, pad + 18, startY + i * lineHeight));
+
+  ctx.fillStyle = '#C6B4BF';
+  ctx.font = '600 26px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(`— ${c.author}`, pad + 18, size - pad - 24);
+
+  canvas.toBlob((blob) => {
+    if (!blob) { toast('Could not generate image.'); return; }
+    const url = URL.createObjectURL(blob);
+    const link = h('a', { href: url, download: `afterthought-story-${c.id}.png` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Story card downloaded.');
+  }, 'image/png');
+}
+
+function shareStory(c) {
+  const url = `${location.origin}/#/confession/${c.id}`;
+  const content = h('div', { class: 'share-options' },
+    h('p', { class: 'muted' }, 'Share this anonymous story with a link or save it as an image card.'),
+    h('div', { class: 'share-btn-row' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
+        try { await navigator.clipboard.writeText(url); toast('Link copied.'); }
+        catch { toast('Copy this link: ' + url); }
+      } }, icon('share', 18), 'Copy link'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => downloadStoryCard(c) }, icon('download', 18), 'Download story card'),
+      navigator.share && h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
+        try { await navigator.share({ title: 'An anonymous story on Afterthought', url }); } catch (e) { if (e.name !== 'AbortError') toast('Copy this link: ' + url); }
+      } }, 'More options')));
+  openModal({ title: 'Share story', content, actions: [{ label: 'Close' }] });
+}
+
+function storyCard(c, { onGone, onUpdate } = {}) {
+  const root = h('article', { class: 'card' });
+  let revealed = !c.sensitive;
+  async function react(k) {
+    try {
+      c = c.myReaction === k
+        ? await api(`/confessions/${c.id}/reaction`, { method: 'DELETE' })
+        : await api(`/confessions/${c.id}/reaction`, { method: 'PUT', body: { type: k } });
+      paint(c.myReaction === k ? k : null);
+      if (onUpdate) onUpdate(c);
+    } catch (e) { fail(e); }
+  }
+  async function toggleBookmark() {
+    try {
+      c = await api(`/confessions/${c.id}/bookmark`, { method: c.bookmarked ? 'DELETE' : 'PUT' });
+      paint();
+      toast(c.bookmarked ? 'Saved to My Activity.' : 'Removed from Saved.');
+      if (onUpdate) onUpdate(c);
+    } catch (e) { fail(e); }
+  }
+  async function votePoll(optionIndex) {
+    try {
+      c = await api(`/confessions/${c.id}/poll`, { method: 'PUT', body: { optionIndex } });
+      paint();
+      if (onUpdate) onUpdate(c);
+    } catch (e) { fail(e); }
+  }
+  async function muteAuthor() {
+    if (!(await confirmDialog('Mute this anonymous author?', `Stories by ${c.author} will be hidden from your feed and explore. You can unmute them anytime in Settings.`, 'Mute'))) return;
+    try {
+      await api(`/confessions/${c.id}/mute`, { method: 'POST' });
+      root.remove();
+      toast(`Muted ${c.author}.`);
+      if (onGone) onGone(c);
+    } catch (e) { fail(e); }
+  }
+  async function remove() {
+    if (!(await confirmDialog('Delete this confession?', 'It will be removed for everyone, along with its comments and reactions. This can\'t be undone.'))) return;
+    try { await api('/confessions/' + c.id, { method: 'DELETE' }); root.remove(); toast('Deleted.'); if (onGone) onGone(c); } catch (e) { fail(e); }
+  }
+  function paint(popKey) {
+    const topReactions = REACTIONS
+      .map(([k, em]) => ({ k, em, count: c.reactions[k] || 0 }))
+      .filter((r) => r.count > 0)
+      .sort((a, b) => b.count - a.count);
+    const storyEl = c.sensitive && !revealed
+      ? h('div', { class: 'sensitive-box' },
+        h('p', { class: 'story sensitive-blur', 'aria-hidden': 'true' }, c.body),
+        h('div', { class: 'sensitive-overlay' },
+          h('span', { class: 'pill' }, 'Content warning'),
+          h('p', {}, 'This confession is marked as sensitive.'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => { revealed = true; paint(); } }, 'Reveal story')))
+      : h('p', { class: 'story' }, c.body);
+    const pollEl = c.poll && h('div', { class: 'poll-box', role: 'group', 'aria-label': c.poll.question },
+      h('p', { class: 'poll-question' }, c.poll.question),
+      h('div', { class: 'poll-options' },
+        c.poll.options.map((opt, idx) => {
+          const pct = c.poll.totalVotes > 0 ? Math.round((opt.votes / c.poll.totalVotes) * 100) : 0;
+          const voted = c.poll.myVote === idx;
+          const showResults = c.poll.myVote !== null || c.mine;
+          return h('button', {
+            type: 'button',
+            class: 'poll-opt' + (voted ? ' on' : ''),
+            'aria-pressed': String(voted),
+            onclick: () => votePoll(idx),
+          },
+          showResults && h('span', { class: 'poll-bar', style: `width:${pct}%`, 'aria-hidden': 'true' }),
+          h('span', { class: 'poll-opt-text' }, opt.text),
+          showResults && h('span', { class: 'poll-opt-pct' }, `${pct}%`));
+        })),
+      h('p', { class: 'poll-meta' }, `${c.poll.totalVotes} ${c.poll.totalVotes === 1 ? 'vote' : 'votes'}`));
+    root.replaceChildren(
+      h('header', { class: 'card-head' }, seal(),
+        h('div', { class: 'who' }, h('strong', {}, c.author), h('span', { class: 'meta' }, ago(c.createdAt) + (c.editedAt ? ', edited' : ''))),
+        c.sensitive && h('span', { class: 'pill sensitive-pill' }, 'Sensitive'),
+        catPill(c.category)),
+      c.dailyQuestion && h('a', { class: 'dq-story-tag', href: '#/questions/' + c.dailyQuestion.id },
+        h('span', { class: 'dq-story-label' }, 'Question of the Day'),
+        h('span', {}, c.dailyQuestion.question)),
+      storyEl,
+      pollEl,
+      h('div', { class: 'reactions', role: 'group', 'aria-label': 'Reactions' },
+        REACTIONS.map(([k, em, label]) => h('button', {
+          type: 'button', class: 'react' + (c.myReaction === k ? ' on' : '') + (popKey === k ? ' pop' : ''),
+          'aria-pressed': String(c.myReaction === k), 'aria-label': `${label}, ${c.reactions[k] || 0}`, title: label, onclick: () => react(k),
+        }, h('span', { class: 'em' }, em), c.reactions[k] > 0 && h('span', {}, c.reactions[k]))),
+        h('span', { class: 'total' },
+          topReactions.length > 0 && h('span', { class: 'total-icons', 'aria-hidden': 'true' },
+            topReactions.map((r, i) => h('span', { class: 'total-icon', style: `z-index:${topReactions.length - i}` }, r.em))),
+          h('span', {}, `${c.total} ${c.total === 1 ? 'reaction' : 'reactions'}`))),
+      h('div', { class: 'actions' },
+        h('a', { class: 'act', href: '#/confession/' + c.id }, icon('comment', 18), `${c.comments} ${c.comments === 1 ? 'comment' : 'comments'}`),
+        h('button', { class: 'act' + (c.bookmarked ? ' on' : ''), type: 'button', 'aria-pressed': String(Boolean(c.bookmarked)), onclick: toggleBookmark }, icon('bookmark', 18), c.bookmarked ? 'Saved' : 'Save'),
+        h('button', { class: 'act', type: 'button', onclick: () => shareStory(c) }, icon('share', 18), 'Share'),
+        c.mine
+          ? [h('a', { class: 'act end', href: '#/edit/' + c.id }, icon('edit', 18), 'Edit'),
+             h('button', { class: 'act', type: 'button', onclick: remove }, icon('trash', 18), 'Delete')]
+          : [h('button', { class: 'act end', type: 'button', onclick: muteAuthor }, 'Mute'),
+             h('button', { class: 'act', type: 'button', onclick: () => reportDialog('confession', c.id) }, icon('flag', 18), 'Report')]),
+    );
+  }
+  paint();
+  return root;
+}
+
+function storyList(fetchPage, empty, renderItem) {
+  const items = h('div', { class: 'list', 'aria-busy': 'false' });
+  const status = h('div', { class: 'list-status', role: 'status', 'aria-live': 'polite' });
+  const moreBtn = h('button', { class: 'btn ghost', type: 'button', hidden: true, onclick: () => load(false) }, 'Show more');
+  const el = h('div', {}, items, status, h('div', { class: 'more' }, moreBtn));
+  let page = 1; let ticket = 0;
+  const draw = renderItem ? (c) => renderItem(c, check) : ((c) => storyCard(c, { onGone: check }));
+  function check() { if (!items.children.length) status.replaceChildren(empty); }
+  function loadingCards() {
+    const line = (size) => h('span', { class: 'skeleton-line ' + size });
+    return h('div', { class: 'skeleton-list', 'aria-hidden': 'true' },
+      Array.from({ length: 3 }, () => h('div', { class: 'card skeleton-card' },
+        h('div', { class: 'skeleton-head' }, h('span', { class: 'skeleton-avatar' }),
+          h('div', { class: 'skeleton-lines' }, line('short'), line('medium'))),
+        line('long'), line('long'), line('medium'))));
+  }
+  async function load(reset) {
+    if (reset) { page = 1; items.replaceChildren(); }
+    const mine = ++ticket;
+    moreBtn.hidden = true;
+    items.setAttribute('aria-busy', 'true');
+    status.setAttribute('aria-label', 'Loading stories');
+    status.replaceChildren(loadingCards());
+    try {
+      const r = await fetchPage(page);
+      if (mine !== ticket) return;
+      items.setAttribute('aria-busy', 'false');
+      status.removeAttribute('aria-label');
+      status.replaceChildren();
+      r.items.forEach((c) => items.append(draw(c)));
+      page++;
+      moreBtn.hidden = !r.hasMore;
+      check();
+    } catch (e) {
+      if (mine !== ticket) return;
+      items.setAttribute('aria-busy', 'false');
+      status.removeAttribute('aria-label');
+      status.replaceChildren(h('p', {}, e.silent ? '' : e.message));
+      fail(e);
+    }
+  }
+  return { el, reload: () => load(true) };
+}
+
+/* ---------- Layouts ---------- */
+const app = $('#app');
+const logo = () => h('a', { class: 'logo', href: '#/', 'aria-label': 'Afterthought home' },
+  h('img', { src: '/logo.png', alt: 'Afterthought — A Home for Untold Stories' }));
+
+function siteFooter() {
+  return h('footer', { class: 'site-foot' },
+    h('div', { class: 'foot-main' },
+      h('nav', { 'aria-label': 'Footer' },
+        h('a', { href: '#/about' }, 'About'), h('a', { href: '#/guidelines' }, 'Community Guidelines'),
+        h('a', { href: '#/privacy' }, 'Privacy Policy'), h('a', { href: '#/contact' }, 'Contact')),
+      h('p', { class: 'foot-copy' }, `© ${new Date().getFullYear()} Afterthought. All rights reserved.`)),
+    h('div', { class: 'dev-credit' },
+      h('img', { class: 'dev-avatar', src: '/developer.jpg', alt: 'Rakin Afsar', width: '56', height: '56', loading: 'lazy' }),
+      h('div', { class: 'dev-info' },
+        h('span', { class: 'dev-label' }, 'Developed by'),
+        h('strong', { class: 'dev-name' }, 'Rakin Afsar'),
+        h('a', { class: 'dev-email', href: 'mailto:rakin258@gmail.com' }, 'rakin258@gmail.com'))));
+}
+
+function publicShell(content, active = '') {
+  const navLink = (key, href, label, cls = '') => h('a', {
+    class: [cls, active === key ? 'on' : ''].filter(Boolean).join(' ') || null,
+    href,
+    'aria-current': active === key ? 'page' : null,
+  }, label);
+  app.replaceChildren(h('div', { class: 'wrap' },
+    h('header', { class: 'site-head' }, logo(),
+      h('nav', { class: 'site-nav', 'aria-label': 'Main' },
+        navLink('home', '#/', 'Home', 'home-link'),
+        navLink('about', '#/about', 'About'),
+        navLink('guidelines', '#/guidelines', 'Guidelines'),
+        !st.username && h('a', { href: '#/login' }, 'Log in'),
+        h('a', { class: 'btn primary', href: st.username ? '#/feed' : '#/register' }, st.username ? 'Open stories' : 'Get started'))),
+    h('main', { id: 'main', tabindex: '-1' }, content),
+    siteFooter()));
+}
+
+function updateUnreadBadges(count) {
+  st.unread = count;
+  document.querySelectorAll('[data-unread-badge]').forEach((el) => {
+    if (count > 0) {
+      el.textContent = count > 99 ? '99+' : String(count);
+      el.hidden = false;
+    } else {
+      el.hidden = true;
+    }
+  });
+  document.querySelectorAll('[data-unread-dot]').forEach((el) => { el.hidden = count <= 0; });
+}
+
+function refreshUnreadCount() {
+  if (!st.username) return Promise.resolve();
+  return api('/notifications/unread-count').then((n) => updateUnreadBadges(n.unread || 0)).catch(() => {});
+}
+
+const NAV = [
+  ['home', '#/feed', 'Home', 'home'],
+  ['explore', '#/explore', 'Explore', 'compass'],
+  ['notifications', '#/notifications', 'Notifications', 'bell'],
+  ['activity', '#/activity', 'My Activity', 'clock'],
+  ['settings', '#/settings', 'Settings', 'settings'],
+];
+function shell(active, content) {
+  const side = h('aside', { class: 'side' }, logo(),
+    h('a', { class: 'btn primary lg', href: '#/create' }, icon('plus', 20), 'Create Confession'),
+    h('nav', { 'aria-label': 'Main' },
+      NAV.map(([k, href, label, ic]) => h('a', { href, class: active === k ? 'on' : '', 'aria-current': active === k ? 'page' : null },
+        icon(ic),
+        h('span', { class: 'grow' }, label),
+        k === 'notifications' && h('span', { class: 'nav-badge', 'data-unread-badge': '1', hidden: st.unread <= 0 }, st.unread > 99 ? '99+' : st.unread))),
+      st.isAdmin && h('a', { href: '/admin' }, icon('shield'), 'Admin Dashboard')),
+    h('div', { class: 'who-am-i' }, seal(), h('div', { style: 'min-width:0' }, 'Writing as', h('strong', {}, st.name))));
+  const bn = (k, href, label, ic) => h('a', { href, class: active === k ? 'on' : '' }, icon(ic, 22), label);
+  const topBell = h('a', { class: 'topbar-bell', href: '#/notifications', 'aria-label': 'Notifications' },
+    icon('bell', 22),
+    h('span', { class: 'nav-dot', 'data-unread-dot': '1', hidden: st.unread <= 0, 'aria-hidden': 'true' }));
+  const bottom = h('nav', { class: 'bottom', 'aria-label': 'Main' },
+    bn('home', '#/feed', 'Home', 'home'), bn('explore', '#/explore', 'Explore', 'compass'),
+    h('a', { href: '#/create', class: 'create', 'aria-label': 'Create Confession' }, h('span', { class: 'dot' }, icon('plus', 26)), 'Write'),
+    bn('activity', '#/activity', 'Activity', 'clock'), bn('settings', '#/settings', 'Settings', 'settings'));
+  app.replaceChildren(h('div', { class: 'shell' }, side,
+    h('main', { class: 'content', id: 'main' }, h('div', { class: 'topbar' }, logo(), topBell), content, siteFooter()), bottom));
+}
+
+/* ---------- Public views ---------- */
+const CAT_BLURB = {
+  love: 'Crushes, first dates, quiet devotion.', secret: 'Things you\'ve carried alone.', heartbreak: 'Endings, and what came after.',
+  life_story: 'A chapter you\'ve never told.', friendship: 'People who stayed, or didn\'t.', regret: 'What you\'d do differently.',
+  fantasy: 'Daydreams, wishes, and what-ifs.',
+};
+
+function viewLanding() {
+  document.title = 'Afterthought: anonymous confessions and stories';
+  const art = h('div', { class: 'hero-art' },
+    h('img', {
+      src: '/afterthought-neon-confession.gif',
+      alt: 'A person writing anonymously at a laptop in a cozy neon-lit room',
+      width: 506,
+      height: 336,
+      fetchpriority: 'high',
+    }));
+  publicShell(h('div', {},
+    h('section', { class: 'hero' },
+      h('div', {},
+        h('h1', {}, 'Some stories are better told anonymously.'),
+        h('p', {}, 'Write the thing you\'ve never said out loud. Read what others couldn\'t say either. Create an anonymous username and keep your stories with a password.'),
+        h('div', { class: 'row' }, h('a', { class: 'btn primary lg', href: '#/register' }, 'Get Started'), h('a', { class: 'btn ghost lg', href: '#/login' }, 'Log in'), h('a', { class: 'btn quiet lg', href: '#/feed' }, 'Explore Stories'))),
+      art),
+    h('section', { class: 'section', id: 'how' }, h('h2', {}, 'How it works'),
+      h('p', { class: 'lead' }, 'Create an anonymous account, then share and revisit your stories.'),
+      h('div', { class: 'steps' },
+        [['Choose a username', 'Pick any nickname. No real name, email or phone number needed.'],
+         ['Share your story', 'Write your confession and pick a category. Nobody sees who wrote it.'],
+         ['Come back anytime', 'Sign in with your username and password to find your confessions, comments and reactions.']]
+          .map(([t, d]) => h('div', { class: 'step' }, h('h3', {}, t), h('p', {}, d))))),
+    h('section', { class: 'section' }, h('h2', {}, 'Find the story you need'),
+      h('p', { class: 'lead' }, `Every confession lives in one of ${CATS.length} categories.`),
+      h('div', { class: 'cat-grid' }, CATS.map((c) => h('div', { class: 'cat' }, h('span', { class: 'em' }, c.emoji), h('div', {}, h('strong', {}, c.label), h('span', {}, CAT_BLURB[c.slug] || '')))))),
+    h('section', { class: 'section' },
+      h('div', { class: 'why' },
+        h('div', {}, h('h2', { style: 'font-weight:700;font-size:2.4rem;letter-spacing:-.035em;margin-bottom:.8rem' }, 'Why anonymous?'),
+          h('p', { class: 'muted', style: 'font-size:1.08rem' }, 'People are more honest when nobody is watching. Your account uses only a username and password: no email, phone number or real name.')),
+        h('div', {}, h('ul', {}, h('li', {}, 'No real-identity details required.'), h('li', {}, 'Edit or delete your own confessions any time.'), h('li', {}, 'Every report is reviewed by a moderator.')),
+          h('p', { class: 'fine' }, 'A display name hides you from other readers. It doesn\'t guarantee the platform can\'t identify an abusive session: your posts are tied to a private anonymous ID so you can come back to them.'))))), 'home');
+}
+
+function viewStart() {
+  location.hash = '#/register';
+}
+
+function authField(id, label, type, options = {}) {
+  const input = h('input', {
+    class: 'input', id, type, required: true,
+    autocomplete: options.autocomplete || 'off',
+    ...(options.maxlength ? { maxlength: options.maxlength } : {}),
+    ...(options.minlength ? { minlength: options.minlength } : {}),
+    ...(options.placeholder ? { placeholder: options.placeholder } : {}),
+  });
+  let control = input;
+  if (type === 'password') {
+    const toggle = h('button', {
+      type: 'button',
+      class: 'pw-toggle',
+      'aria-pressed': 'false',
+      'aria-label': 'Show password',
+      onclick: () => {
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        toggle.setAttribute('aria-pressed', String(show));
+        toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        toggle.replaceChildren(icon(show ? 'eye-off' : 'eye', 20));
+      },
+    }, icon('eye', 20));
+    control = h('div', { class: 'pw-field' }, input, toggle);
+  }
+  return { input, control, label: h('label', { class: 'field-label', for: id }, label) };
+}
+
+function authCard(title, description, form, footer) {
+  publicShell(h('div', { class: 'start' }, h('section', { class: 'start-card auth-card' },
+    h('h1', {}, title),
+    h('p', { class: 'muted auth-description' }, description),
+    form, footer)));
+}
+
+function viewRegister() {
+  if (st.username) { location.hash = st.next || '#/feed'; return; }
+  const username = authField('register-username', 'Choose username', 'text', { maxlength: 30, autocomplete: 'username', placeholder: 'A nickname of your choice' });
+  const password = authField('register-password', 'Create password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
+  const confirm = authField('register-confirm', 'Confirm password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
+  const hint = h('p', { class: 'field-hint' }, 'Use at least 4 characters.');
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const submit = h('button', { class: 'btn primary lg', type: 'submit' }, 'Create account');
+  const form = h('form', { class: 'auth-form', onsubmit: async (e) => {
+    e.preventDefault(); error.hidden = true; submit.disabled = true;
+    try {
+      const legacyToken = store.get(KEY.legacyToken);
+      const r = await api('/auth/register', {
+        method: 'POST', auth: false,
+        body: { username: username.input.value, password: password.input.value, confirmPassword: confirm.input.value, legacyToken: legacyToken || undefined },
+      });
+      endSession();
+      st.name = r.name; st.username = r.username; st.isAdmin = false; st.recoveryCode = r.recoveryCode;
+      location.hash = '#/recovery-code';
+    } catch (ex) { error.textContent = ex.message; error.hidden = false; submit.disabled = false; }
+  } },
+  username.label, username.control, password.label, password.control, hint,
+  confirm.label, confirm.control, error, submit);
+  authCard('Create your account', 'A username and password are all you need. No real name, email or phone number.',
+    form, h('p', { class: 'auth-switch' }, 'Already have an account? ', h('a', { href: '#/login' }, 'Log in')));
+}
+
+function viewLogin() {
+  if (st.username) {
+    if (st.isAdmin) { location.href = '/admin'; return; }
+    location.hash = st.next || '#/feed'; return;
+  }
+  const username = authField('login-username', 'Username', 'text', { maxlength: 30, autocomplete: 'username' });
+  username.input.value = st.loginUsername || '';
+  const password = authField('login-password', 'Password', 'password', { maxlength: 128, autocomplete: 'current-password' });
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const submit = h('button', { class: 'btn primary lg', type: 'submit' }, 'Log in');
+  const form = h('form', { class: 'auth-form', onsubmit: async (e) => {
+    e.preventDefault(); error.hidden = true; submit.disabled = true;
+    try {
+      const r = await api('/auth/login', { method: 'POST', auth: false, body: { username: username.input.value, password: password.input.value } });
+      endSession();
+      st.name = r.name; st.username = r.username; st.isAdmin = Boolean(r.isAdmin); st.loginUsername = null;
+      if (st.isAdmin) { location.href = '/admin'; return; }
+      const next = st.next || '#/feed'; st.next = null; location.hash = next;
+    } catch (ex) { error.textContent = ex.message; error.hidden = false; submit.disabled = false; }
+  } }, username.label, username.control, password.label, password.control, error, submit);
+  authCard('Welcome back', 'Sign in to return to your confessions and conversations.',
+    form, h('div', { class: 'auth-switch' },
+      h('a', { href: '#/forgot' }, 'Forgot password?'),
+      h('p', {}, 'New here? ', h('a', { href: '#/register' }, 'Create an account'))));
+}
+
+function viewForgot() {
+  if (st.username) { location.hash = '#/settings'; return; }
+  const username = authField('recover-username', 'Username', 'text', { maxlength: 30, autocomplete: 'username' });
+  const recovery = authField('recover-code', 'Recovery code', 'text', { maxlength: 128, autocomplete: 'off' });
+  const password = authField('recover-password', 'New password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
+  const confirm = authField('recover-confirm', 'Confirm new password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const submit = h('button', { class: 'btn primary lg', type: 'submit' }, 'Reset password');
+  const form = h('form', { class: 'auth-form', onsubmit: async (e) => {
+    e.preventDefault(); error.hidden = true; submit.disabled = true;
+    try {
+      await api('/auth/recover', {
+        method: 'POST', auth: false,
+        body: { username: username.input.value, recoveryCode: recovery.input.value, newPassword: password.input.value, confirmPassword: confirm.input.value },
+      });
+      st.loginUsername = username.input.value;
+      toast('Password reset. Sign in with your new password.');
+      location.hash = '#/login';
+    } catch (ex) { error.textContent = ex.message; error.hidden = false; submit.disabled = false; }
+  } },
+  username.label, username.control, recovery.label, recovery.control, password.label, password.control,
+  confirm.label, confirm.control, error, submit);
+  authCard('Recover your account', 'Enter your username and the recovery code you saved when you created your account.',
+    form, h('p', { class: 'auth-switch' }, h('a', { href: '#/login' }, 'Back to log in')));
+}
+
+function viewRecoveryCode() {
+  if (!st.recoveryCode) { location.hash = st.username ? '#/feed' : '#/login'; return; }
+  const code = st.recoveryCode;
+  const saved = h('input', { type: 'checkbox', id: 'recovery-saved' });
+  const continueButton = h('button', { class: 'btn primary lg', type: 'button', disabled: true, onclick: () => {
+    st.recoveryCode = null;
+    const next = st.next || '#/feed'; st.next = null; location.hash = next;
+  } }, 'Continue to Afterthought.');
+  saved.addEventListener('change', () => { continueButton.disabled = !saved.checked; });
+  const form = h('div', { class: 'auth-form' },
+    h('div', { class: 'notice' }, h('strong', {}, 'Save this code now'), h('p', {}, 'It is shown only once. Anyone with it can reset your password. Store it somewhere private and do not share it.')),
+    h('code', { class: 'recovery-code' }, code),
+    h('div', { class: 'recovery-actions' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
+        try { await navigator.clipboard.writeText(code); toast('Recovery code copied.'); } catch { toast('Copy is unavailable here. Select the code and copy it manually.'); }
+      } }, 'Copy code'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => {
+        const url = URL.createObjectURL(new Blob([`Afterthought recovery code\n\n${code}\n`], { type: 'text/plain' }));
+        const link = h('a', { href: url, download: 'confess-recovery-code.txt' });
+        link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } }, 'Download code')),
+    h('label', { class: 'saved-check' }, saved, ' I have saved my recovery code somewhere safe.'),
+    continueButton);
+  authCard('Your recovery code', 'This private code is the only way to reset your password if you forget it.',
+    form, h('p', { class: 'auth-switch' }, 'Keep it private. Afterthought will never ask you to share it.'));
+}
+
+function viewAbout() {
+  document.title = 'About Afterthought — Afterthought';
+  const pillars = [
+    ['rocket', 'Our Mission', 'To give everyone a safe, anonymous space to share their thoughts and feelings freely.'],
+    ['lock', 'Privacy Comes First', 'Your identity is always protected. Share without fear, judge-free.'],
+    ['heart', 'Join the Community', 'Be a part of a kind and supportive community that listens, cares, and understands.'],
+  ];
+  const traits = ['Stay Anonymous', 'No Social Pressure', 'Feel, Don\'t Judge', 'Kindness Matters'];
+  const ctaHref = st.username ? '#/create' : '#/register';
+  const cta = h('a', {
+    class: 'btn primary lg about-cta',
+    href: ctaHref,
+    onclick: () => { if (!st.username) st.next = '#/create'; },
+  }, 'Share Your First Story ', h('span', { 'aria-hidden': 'true' }, '→'));
+
+  publicShell(h('div', { class: 'about-page' },
+    h('section', { class: 'about-hero' },
+      h('div', { class: 'about-hero-copy' },
+        h('h1', { class: 'about-title' }, 'About Afterthought'),
+        h('p', { class: 'about-tagline' }, 'A Safe Space for the Things Left Unsaid.'),
+        h('p', {}, 'Some thoughts are too personal to share. Some feelings are too difficult to explain. And some stories deserve to be heard without revealing who you are.'),
+        h('p', {}, 'Afterthought is a quiet corner of the internet where you can express your deepest thoughts, share untold stories, and connect with emotions you never knew others felt too.')),
+      h('div', { class: 'about-hero-art' },
+        h('img', {
+          src: '/about-envelope.jpg',
+          alt: 'A dusty-pink envelope sealed with a crimson heart wax seal beside pink blossoms',
+          width: 1200,
+          height: 800,
+          fetchpriority: 'high',
+        }))),
+    h('ul', { class: 'about-pillars', role: 'list', 'aria-label': 'Core values' },
+      pillars.map(([ic, title, desc]) => h('li', { class: 'about-pillar' },
+        h('span', { class: 'about-pillar-icon', 'aria-hidden': 'true' }, icon(ic, 24)),
+        h('div', { class: 'about-pillar-copy' },
+          h('h2', {}, title),
+          h('p', {}, desc))))),
+    h('section', { class: 'about-diff' },
+      h('h2', { class: 'about-diff-title' }, h('span', {}, 'What Makes Us Different?')),
+      h('ul', { class: 'about-diff-list', role: 'list' },
+        traits.map((label) => h('li', {},
+          h('span', { class: 'about-diff-check', 'aria-hidden': 'true' }, icon('check', 14)),
+          h('span', {}, label)))),
+      h('div', { class: 'about-quote-wrap' },
+        h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '“'),
+        h('blockquote', { class: 'about-quote' },
+          h('p', {}, 'We believe every untold story deserves a place.'),
+          h('p', {}, 'Sometimes, being heard is enough. Sometimes, knowing ', h('em', {}, 'someone'), ' else feels the same makes all the difference.')),
+        h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '”')),
+      h('p', { class: 'about-manifesto' }, 'No identity. No judgment. Just stories, feelings, and human connection.'),
+      cta)), 'about');
+}
+
+function viewGuidelines() {
+  document.title = 'Community Guidelines — Afterthought';
+  const rules = [
+    ['heart', 'Be Kind', 'React and comment the way you\'d want someone to respond to you.', 'Empathy makes sharing easier. Even when you disagree, keep replies gentle and constructive.'],
+    ['ban', 'No Harassment', 'Bullying, hate speech, or discriminatory content is not allowed.', 'Targeted insults, slurs, or attacks on individuals or groups will be removed immediately.'],
+    ['user', 'Keep It Personal', 'Share your thoughts or feelings. No emails, phone numbers, addresses or full names of private people.', 'Protecting anonymity applies to everyone—never dox or reveal private details about others.'],
+    ['ban', 'No Spam', 'Ads or links to other sites are not allowed.', 'Promotional posts, referral links, and repetitive copy-paste messages are removed.'],
+    ['alert-triangle', 'No Harmful Content', 'Content that encourages self-harm, violence, or illegal activities is prohibited.', 'Do not post threats, instructions for harm, or anything that puts someone at risk.'],
+    ['comment', 'Content Involving Minors', 'Sexual content is never allowed and will be removed.', 'Zero tolerance. Any violation is removed permanently.'],
+  ];
+
+  const ruleItems = rules.map(([ic, title, desc, detail]) => {
+    const extra = h('p', { class: 'guideline-rule-extra', hidden: true }, detail);
+    const btn = h('button', {
+      type: 'button',
+      class: 'guideline-rule-btn',
+      'aria-expanded': 'false',
+      onclick: () => {
+        const open = btn.getAttribute('aria-expanded') === 'true';
+        btn.setAttribute('aria-expanded', String(!open));
+        extra.hidden = open;
+      },
+    },
+    h('span', { class: 'guideline-rule-icon', 'aria-hidden': 'true' }, icon(ic, 22)),
+    h('span', { class: 'guideline-rule-copy' },
+      h('strong', {}, title),
+      h('span', {}, desc)),
+    h('span', { class: 'guideline-rule-chevron', 'aria-hidden': 'true' }, icon('chevron-right', 18)));
+    return h('li', { class: 'guideline-rule' }, btn, extra);
+  });
+
+  publicShell(h('div', { class: 'guidelines-page' },
+    h('section', { class: 'guidelines-hero' },
+      h('div', { class: 'guidelines-hero-copy' },
+        h('h1', { class: 'about-title' }, 'Community Guidelines'),
+        h('p', { class: 'guidelines-lead' }, 'Afterthought works because people feel safe here. Please keep it that way.'),
+        h('div', { class: 'guidelines-banner' },
+          h('span', { class: 'guidelines-banner-icon', 'aria-hidden': 'true' }, icon('shield', 24)),
+          h('div', { class: 'guidelines-banner-copy' },
+            h('strong', {}, 'Be Kind. Keep It Safe.'),
+            h('span', {}, 'A supportive community starts with all of us.')))),
+      h('div', { class: 'about-hero-art' },
+        h('img', {
+          src: '/about-envelope.jpg',
+          alt: 'A dusty-pink envelope sealed with a crimson heart wax seal beside pink blossoms',
+          width: 1200,
+          height: 800,
+          fetchpriority: 'high',
+        }))),
+    h('div', { class: 'guidelines-body' },
+      h('ul', { class: 'guidelines-rules', role: 'list', 'aria-label': 'Community rules' }, ruleItems),
+      h('aside', { class: 'guidelines-aside', 'aria-label': 'Safety and reporting' },
+        h('section', { class: 'guidelines-aside-block' },
+          h('h2', {}, icon('info', 20), 'If you are in crisis'),
+          h('p', {}, 'Moderators can\'t respond to posts in real time. If you or someone else is in immediate danger, contact your local emergency services or someone you trust.')),
+        h('section', { class: 'guidelines-aside-block' },
+          h('h2', {}, icon('flag', 20), 'Reporting'),
+          h('p', {}, 'Use the Report button on any confession or comment. Moderators review reports and remove content that breaches these guidelines.')))),
+    h('div', { class: 'guidelines-quote-bar' },
+      h('blockquote', { class: 'guidelines-quote' },
+        h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '“'),
+        h('span', {}, 'Together, we can keep Afterthought a safe, kind, and supportive space for everyone.'),
+        h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '”')))), 'guidelines');
+}
+
+function viewPrivacy() {
+  document.title = 'Privacy Policy — Afterthought';
+  const items = [
+    ['user', 'What we ask for', 'A username and password. No email, phone number or real name is requested.'],
+    ['shield', 'What we store', 'Your username, a securely hashed password and recovery code, and a private persistent session cookie.'],
+    ['eye-off', 'What others see', 'Your username, the category, and when you posted. Account ownership is tied to a private internal ID, not your username.'],
+    ['users', 'The limits of anonymity', 'A display name hides your identity from other people. It doesn\'t guarantee that the platform can\'t identify abusive sessions: your posts are linked to your anonymous ID, and the hosting provider may see technical data such as IP addresses in server logs. Don\'t post details that could identify you or someone else.'],
+    ['settings', 'Your control', 'You can edit or delete your own confessions and comments at any time. You can change your password or recovery code whenever you want.'],
+  ];
+  publicShell(h('div', { class: 'privacy-page' },
+    h('div', { class: 'privacy-layout' },
+      h('div', { class: 'privacy-main' },
+        h('h1', { class: 'about-title' }, 'Privacy ', h('span', { class: 'accent-word' }, 'Policy')),
+        h('p', { class: 'privacy-lead' }, 'Your privacy matters. Here\'s how we keep your information safe and secure.'),
+        h('ul', { class: 'privacy-list', role: 'list', 'aria-label': 'Privacy principles' },
+          items.map(([ic, title, desc]) => h('li', { class: 'privacy-card' },
+            h('span', { class: 'about-pillar-icon', 'aria-hidden': 'true' }, icon(ic, 23)),
+            h('div', { class: 'privacy-card-copy' },
+              h('h2', {}, title),
+              h('p', {}, desc)))))),
+      h('aside', { class: 'privacy-aside' },
+        h('div', { class: 'about-hero-art privacy-art' },
+          h('img', {
+            src: '/privacy-shield.jpg',
+            alt: 'A glowing pink glass shield with a padlock beside a sealed envelope and blossoms',
+            width: 1200,
+            height: 900,
+            fetchpriority: 'high',
+          })),
+        h('div', { class: 'privacy-quote-card' },
+          h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '“'),
+          h('blockquote', {},
+            h('p', {}, 'Your thoughts are yours.'),
+            h('p', {}, 'And here, they stay yours.')),
+          h('div', { class: 'heart-rule', 'aria-hidden': 'true' }, h('span', {}, '♥')))))), 'privacy');
+}
+
+function viewContact() {
+  document.title = 'Contact Afterthought — Afterthought';
+  const email = st.contactEmail || 'rakin258@gmail.com';
+  const topics = [
+    ['help-circle', 'General Questions', 'Have questions about how Afterthought works? We\'re happy to help.',
+      'Check our About page or Community Guidelines, or email us directly with your question.', '#/about', 'Read About'],
+    ['settings', 'Technical Support', 'Experiencing login issues, errors, or unexpected behavior? Let us know.',
+      'If you forgot your password, you can reset it using your recovery code. For bugs or other issues, send us an email.', '#/forgot', 'Recover account'],
+    ['lightbulb', 'Feedback & Suggestions', 'Have an idea that could make Afterthought better? We\'d love to hear it.',
+      'We read every suggestion! Email us your feature ideas or improvements anytime.', null, null],
+    ['shield', 'Privacy Concerns', 'Concerned about your privacy or account security? Contact us for help.',
+      'To flag an abusive post or comment, use the Report button on it. For account or privacy questions, reach out by email.', '#/privacy', 'Read Privacy Policy'],
+  ];
+  function openTopicModal([ic, title, , detail, linkHref, linkLabel]) {
+    openModal({
+      title,
+      content: h('div', { class: 'contact-modal-body' },
+        h('p', { class: 'muted' }, detail),
+        h('div', { class: 'row', style: 'margin-top:1rem;display:flex;gap:.6rem;flex-wrap:wrap' },
+          h('a', { class: 'btn primary', href: `mailto:${email}?subject=${encodeURIComponent(`${title} — Afterthought`)}` }, icon('mail', 18), 'Email about this'),
+          linkHref && h('a', { class: 'btn ghost', href: linkHref, onclick: () => document.querySelector('.overlay')?.remove() }, linkLabel))),
+      actions: [{ label: 'Close' }],
+    });
+  }
+
+  publicShell(h('div', { class: 'contact-page' },
+    h('section', { class: 'contact-hero' },
+      h('div', { class: 'contact-hero-copy' },
+        h('h1', { class: 'about-title' }, 'Contact ', h('span', { class: 'accent-word' }, 'Afterthought')),
+        h('p', { class: 'contact-lead' }, 'Have a question, suggestion, or need help with Afterthought? We\'re here to listen. Whether you\'ve found a bug, have a suggestion, or need assistance with your account, feel free to reach out.'),
+        h('h2', { class: 'contact-help-heading' }, icon('comment', 20), 'How Can We Help?'),
+        h('ul', { class: 'contact-topics', role: 'list' },
+          topics.map((topic) => {
+            const [ic, title, desc] = topic;
+            return h('li', {},
+              h('button', {
+                type: 'button',
+                class: 'contact-topic-card',
+                onclick: () => openTopicModal(topic),
+              },
+              h('span', { class: 'about-pillar-icon', 'aria-hidden': 'true' }, icon(ic, 22)),
+              h('span', { class: 'contact-topic-copy' },
+                h('strong', {}, title),
+                h('span', {}, desc)),
+              h('span', { class: 'guideline-rule-chevron', 'aria-hidden': 'true' }, icon('chevron-right', 18))));
+          }))),
+      h('div', { class: 'about-hero-art contact-art' },
+        h('img', {
+          src: '/contact-envelope.jpg',
+          alt: 'A glowing pink neon open envelope with a heart card and blossoms',
+          width: 1024,
+          height: 1024,
+          fetchpriority: 'high',
+        }))),
+    h('section', { class: 'contact-support-card', 'aria-label': 'Email support' },
+      h('div', { class: 'contact-support-main' },
+        h('span', { class: 'about-pillar-icon', 'aria-hidden': 'true' }, icon('mail', 24)),
+        h('div', { class: 'contact-support-copy' },
+          h('h2', {}, 'Email Support'),
+          h('p', {}, 'For general inquiries and support, reach us at:'),
+          h('div', { class: 'contact-support-actions' },
+            h('a', { class: 'btn primary', href: `mailto:${email}` }, icon('mail', 18), email),
+            h('button', {
+              class: 'btn ghost',
+              type: 'button',
+              onclick: async () => {
+                try { await navigator.clipboard.writeText(email); toast('Email copied.'); }
+                catch { toast('Email: ' + email); }
+              },
+            }, icon('copy', 18), 'Copy Email')))),
+      h('div', { class: 'contact-support-note' },
+        h('p', {}, 'We appreciate your patience and will do our best to respond as soon as possible.'),
+        h('div', { class: 'heart-rule', 'aria-hidden': 'true' }, h('span', {}, '♥')))),
+    h('div', { class: 'guidelines-quote-bar' },
+      h('blockquote', { class: 'guidelines-quote' },
+        h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '“'),
+        h('span', {}, 'Your voice matters, even when it\'s anonymous. ', h('span', { class: 'contact-team-tag' }, '— Team Afterthought')),
+        h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '”')))), 'contact');
+}
+
+function viewPage(key) {
+  if (key === 'about') { viewAbout(); return; }
+  if (key === 'guidelines') { viewGuidelines(); return; }
+  if (key === 'privacy') { viewPrivacy(); return; }
+  if (key === 'contact') { viewContact(); return; }
+}
+
+/* ---------- App views ---------- */
+function viewFeed() {
+  document.title = 'Stories — Afterthought';
+  const my = navId;
+  const f = st.feed;
+  const dqSlot = h('div', { class: 'dq-slot' });
+  const list = storyList((p) => {
+    const q = new URLSearchParams({ page: p, sort: f.sort === 'category' ? 'liked' : f.sort });
+    if (f.sort === 'category') q.set('category', f.category);
+    return api('/confessions?' + q);
+  }, emptyState('No stories here yet', 'Be the first to share one.', ['Create Confession', '#/create']));
+  const chips = tabBar(CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`]), () => f.category, (k) => { f.category = k; list.reload(); }, 'chips');
+  chips.hidden = f.sort !== 'category';
+  const tabs = tabBar([['liked', 'Most liked'], ['category', 'By category'], ['newest', 'Newest']], () => f.sort, (k) => { f.sort = k; chips.hidden = k !== 'category'; list.reload(); });
+  shell('home', h('div', { class: 'col' }, h('h1', { class: 'page-title' }, 'Stories'),
+    dqSlot,
+    h('a', { class: 'composer', href: '#/create', onclick: () => { st.dailyQuestion = null; } }, seal(), 'Write something you\'ve never told anyone...'),
+    tabs, chips, list.el));
+  list.reload();
+
+  api('/daily-question/today').then(({ question }) => {
+    if (my !== navId || !question) return;
+    const todayKey = `${question.id}:${new Date().toISOString().slice(0, 10)}`;
+    if (store.get(KEY.skipDq) === todayKey) {
+      dqSlot.replaceChildren(h('div', { class: 'dq-skipped' },
+        h('button', { class: 'link', type: 'button', onclick: () => { store.del(KEY.skipDq); viewFeed(); } }, 'Show Question of the Day'),
+        h('a', { class: 'link', href: '#/questions' }, 'Previous Questions')));
+      return;
+    }
+    dqSlot.replaceChildren(h('section', { class: 'dq-card', 'aria-label': 'Question of the Day' },
+      h('div', { class: 'dq-head' },
+        h('span', { class: 'dq-eyebrow' }, 'Question of the Day'),
+        h('span', { class: 'pill' }, `${question.responseCount} ${question.responseCount === 1 ? 'response' : 'responses'}`)),
+      h('h2', { class: 'dq-question' }, question.question),
+      question.description && h('p', { class: 'dq-desc' }, question.description),
+      h('div', { class: 'dq-actions' },
+        question.answeredByMe
+          ? h('a', { class: 'btn primary', href: '#/confession/' + question.myConfessionId }, 'View your answer')
+          : h('button', {
+            class: 'btn primary',
+            type: 'button',
+            onclick: () => { st.dailyQuestion = question; location.hash = '#/create'; },
+          }, 'Share Your Answer'),
+        h('a', { class: 'btn ghost', href: '#/questions/' + question.id }, 'See responses'),
+        h('a', { class: 'link', href: '#/questions' }, 'Previous Questions'),
+        h('button', {
+          class: 'link dq-skip',
+          type: 'button',
+          onclick: () => {
+            store.set(KEY.skipDq, todayKey);
+            dqSlot.replaceChildren(h('div', { class: 'dq-skipped' },
+              h('button', { class: 'link', type: 'button', onclick: () => { store.del(KEY.skipDq); viewFeed(); } }, 'Show Question of the Day'),
+              h('a', { class: 'link', href: '#/questions' }, 'Previous Questions')));
+          },
+        }, 'Skip'))));
+  }).catch(() => {});
+}
+
+function viewQuestions() {
+  document.title = 'Previous Questions — Afterthought';
+  const my = navId;
+  const itemsEl = h('div', { class: 'dq-history-list' });
+  const statusEl = h('p', { class: 'muted', role: 'status' }, 'Loading previous questions…');
+  const moreBtn = h('button', { class: 'btn ghost', type: 'button', hidden: true }, 'Show more');
+  let page = 1;
+  async function load(reset) {
+    if (reset) { page = 1; itemsEl.replaceChildren(); }
+    statusEl.textContent = 'Loading previous questions…';
+    statusEl.hidden = false;
+    moreBtn.hidden = true;
+    try {
+      const r = await api(`/daily-question/history?page=${page}`);
+      if (my !== navId) return;
+      statusEl.hidden = true;
+      r.items.forEach((q) => {
+        itemsEl.append(h('a', { class: 'panel dq-history-card', href: '#/questions/' + q.id },
+          h('div', { class: 'dq-head' },
+            h('span', { class: 'meta' }, q.scheduledDate),
+            h('span', { class: 'pill' }, `${q.responseCount} ${q.responseCount === 1 ? 'response' : 'responses'}`)),
+          h('strong', { class: 'dq-history-title' }, q.question),
+          q.description && h('p', { class: 'muted' }, q.description)));
+      });
+      if (!itemsEl.children.length) {
+        statusEl.replaceWith(emptyState('No previous questions yet', 'Past daily questions will appear here.', ['Back to stories', '#/feed']));
+      }
+      page++;
+      moreBtn.hidden = !r.hasMore;
+    } catch (e) {
+      if (my !== navId) return;
+      statusEl.textContent = e.message;
+    }
+  }
+  moreBtn.onclick = () => load(false);
+  shell('home', h('div', { class: 'col' },
+    h('a', { class: 'back', href: '#/feed' }, icon('arrow-left', 18), 'Back to stories'),
+    h('h1', { class: 'page-title' }, 'Previous Questions'),
+    statusEl, itemsEl, h('div', { class: 'more' }, moreBtn)));
+  load(true);
+}
+
+async function viewQuestionResponses(id) {
+  document.title = 'Question Responses — Afterthought';
+  const my = navId;
+  const headerSlot = h('div', { class: 'panel' }, 'Loading…');
+  const list = storyList((p) => api(`/daily-questions/${id}/responses?page=${p}`),
+    emptyState('No responses yet', 'Be the first to answer this question.', ['Share Your Answer', '#/create']));
+  shell('home', h('div', { class: 'col' },
+    h('a', { class: 'back', href: '#/questions' }, icon('arrow-left', 18), 'Previous Questions'),
+    headerSlot, list.el));
+  try {
+    const first = await api(`/daily-questions/${id}/responses?page=1`);
+    if (my !== navId) return;
+    const q = first.question;
+    headerSlot.replaceChildren(
+      h('div', { class: 'dq-head' },
+        h('span', { class: 'dq-eyebrow' }, `Question · ${q.scheduledDate}`),
+        h('span', { class: 'pill' }, `${q.responseCount} ${q.responseCount === 1 ? 'response' : 'responses'}`)),
+      h('h1', { class: 'dq-question', style: 'margin:.4rem 0' }, q.question),
+      q.description && h('p', { class: 'dq-desc' }, q.description),
+      q.active && !q.answeredByMe && h('div', { class: 'dq-actions', style: 'margin-top:.85rem' },
+        h('button', { class: 'btn primary', type: 'button', onclick: () => { st.dailyQuestion = q; location.hash = '#/create'; } }, 'Share Your Answer')));
+    list.reload();
+  } catch (e) {
+    if (my !== navId) return;
+    headerSlot.replaceChildren(emptyState('Question not found', e.message, ['Back to stories', '#/feed']));
+  }
+}
+
+function viewNotifications() {
+  document.title = 'Notifications — Afterthought';
+  const my = navId;
+  const listEl = h('div', { class: 'notif-list' });
+  const statusEl = h('p', { class: 'muted', role: 'status' }, 'Loading notifications…');
+  const moreBtn = h('button', { class: 'btn ghost', type: 'button', hidden: true }, 'Show more');
+  const markAllBtn = h('button', {
+    class: 'btn ghost',
+    type: 'button',
+    onclick: async () => {
+      markAllBtn.disabled = true;
+      try {
+        await api('/notifications/read-all', { method: 'POST' });
+        updateUnreadBadges(0);
+        toast('All notifications marked as read.');
+        load(true);
+      } catch (e) { fail(e); } finally { markAllBtn.disabled = false; }
+    },
+  }, 'Mark all as read');
+  let page = 1;
+  const iconFor = (n) => {
+    if (n.type === 'reaction' || n.type === 'daily_question') return REACTION_EMOJI_UI[n.reactionType] || '❤️';
+    if (n.type === 'comment_like') return '❤️';
+    if (n.type === 'reply') return '↩️';
+    return '💬';
+  };
+  const REACTION_EMOJI_UI = { love: '❤️', support: '🫂', feel_you: '🥺', heartbroken: '💔', haha: '😂' };
+  async function load(reset) {
+    if (reset) { page = 1; listEl.replaceChildren(); }
+    statusEl.textContent = 'Loading notifications…';
+    statusEl.hidden = false;
+    moreBtn.hidden = true;
+    try {
+      const r = await api(`/notifications?filter=${st.notifFilter}&page=${page}`);
+      if (my !== navId) return;
+      updateUnreadBadges(r.unreadCount || 0);
+      markAllBtn.disabled = (r.unreadCount || 0) === 0;
+      statusEl.hidden = true;
+      r.items.forEach((n) => {
+        const card = h('a', {
+          class: 'notif-card' + (n.read ? '' : ' unread'),
+          href: '#/confession/' + n.confessionId,
+          onclick: async () => {
+            if (!n.read) {
+              n.read = true;
+              card.classList.remove('unread');
+              updateUnreadBadges(Math.max(0, st.unread - 1));
+              api(`/notifications/${n.id}/read`, { method: 'PATCH' }).catch(() => {});
+            }
+          },
+        },
+        h('span', { class: 'notif-icon', 'aria-hidden': 'true' }, iconFor(n)),
+        h('div', { class: 'notif-copy' },
+          h('strong', {}, n.message),
+          n.snippet && h('p', { class: 'notif-snippet' }, `“${n.snippet}${[...n.snippet].length >= 90 ? '…' : ''}”`),
+          h('span', { class: 'meta' }, ago(n.createdAt))),
+        !n.read && h('span', { class: 'notif-unread-dot', 'aria-label': 'Unread' }));
+        listEl.append(card);
+      });
+      if (!listEl.children.length) {
+        statusEl.hidden = false;
+        const msg = st.notifFilter === 'unread' ? 'No unread notifications.' : st.notifFilter === 'read' ? 'No read notifications yet.' : 'No notifications yet.';
+        statusEl.replaceChildren(emptyState(msg, 'When someone reacts, comments, or replies anonymously, you\'ll see it here.', ['Browse stories', '#/feed']));
+      }
+      page++;
+      moreBtn.hidden = !r.hasMore;
+    } catch (e) {
+      if (my !== navId) return;
+      statusEl.hidden = false;
+      statusEl.textContent = e.message;
+    }
+  }
+  moreBtn.onclick = () => load(false);
+  const tabs = tabBar([['all', 'All'], ['unread', 'Unread'], ['read', 'Read']], () => st.notifFilter, (k) => { st.notifFilter = k; load(true); });
+  shell('notifications', h('div', { class: 'col' },
+    h('div', { class: 'notif-head' },
+      h('h1', { class: 'page-title' }, 'Notifications'),
+      markAllBtn),
+    tabs, statusEl, listEl, h('div', { class: 'more' }, moreBtn)));
+  load(true);
+}
+
+function viewExplore() {
+  const e = st.explore;
+  const list = storyList((p) => {
+    const q = new URLSearchParams({ page: p, sort: e.sort });
+    if (e.q) q.set('q', e.q);
+    if (e.category) q.set('category', e.category);
+    return api('/confessions?' + q);
+  }, emptyState('No stories found', 'Try a different word or category.'));
+  const input = h('input', { class: 'input', type: 'search', maxlength: 80, placeholder: 'Search confessions, keywords...', value: e.q, 'aria-label': 'Search confessions' });
+  let t;
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { e.q = input.value.trim(); list.reload(); }, 300); });
+  let topicList;
+  const syncTopicSelection = () => {
+    topicList?.querySelectorAll('.explore-topic').forEach((button, index) => {
+      const selected = CATS[index].slug === e.category;
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  };
+  const chips = tabBar([['', 'All'], ...CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`])], () => e.category, (k) => {
+    e.category = k;
+    syncTopicSelection();
+    list.reload();
+  }, 'chips');
+  const tabs = tabBar([['liked', 'Most liked'], ['newest', 'Newest']], () => e.sort, (k) => { e.sort = k; list.reload(); });
+  topicList = h('div', { class: 'explore-topics' }, CATS.map((c) => h('button', {
+    class: 'explore-topic', type: 'button', 'aria-pressed': 'false',
+    onclick: () => {
+      const index = CATS.findIndex((category) => category.slug === c.slug) + 1;
+      chips.querySelectorAll('button')[index].click();
+    },
+  }, h('span', { class: 'explore-topic-emoji', 'aria-hidden': 'true' }, c.emoji),
+  h('span', {}, c.label), h('span', { class: 'explore-topic-arrow', 'aria-hidden': 'true' }, '›'))));
+  const main = h('section', { class: 'explore-main', 'aria-label': 'Explore confessions' },
+    h('header', { class: 'explore-heading' },
+      h('h1', { class: 'explore-title' }, 'Explore ', h('span', {}, 'Confessions'), h('span', { class: 'explore-heart', 'aria-hidden': 'true' }, '♡')),
+      h('p', { class: 'explore-lead' }, 'Discover anonymous thoughts, stories and secrets from people like you.')),
+    h('div', { class: 'search explore-search' }, icon('search', 19), input),
+    h('div', { class: 'explore-filters', 'aria-label': 'Filter stories by category' }, chips),
+    h('div', { class: 'explore-sort' }, tabs),
+    h('div', { class: 'explore-results' }, list.el));
+  const my = navId;
+  const userCount = h('strong', {}, '—');
+  const confessionCount = h('strong', {}, '—');
+  const userLabel = h('span', {}, 'Total users');
+  const confessionLabel = h('span', {}, 'Total confessions');
+  const rail = h('aside', { class: 'explore-rail', 'aria-label': 'Explore guide' },
+    h('section', { class: 'explore-panel explore-community' },
+      h('div', { class: 'explore-panel-icon' }, icon('compass', 23)),
+      h('p', { class: 'explore-eyebrow' }, 'A space for everyone'),
+      h('h2', {}, 'Our community'),
+      h('p', { class: 'explore-panel-copy' }, 'Read the thoughts and stories people find hard to say out loud.'),
+      h('div', { class: 'explore-stats', 'aria-live': 'polite' },
+        h('div', { class: 'explore-stat' }, userCount, userLabel),
+        h('div', { class: 'explore-stat' }, confessionCount, confessionLabel))),
+    h('section', { class: 'explore-panel explore-topic-panel' },
+      h('h2', {}, 'Explore by feeling'),
+      h('p', { class: 'explore-panel-copy' }, 'Choose a category to find stories that resonate.'),
+      topicList),
+    h('section', { class: 'explore-panel explore-note' },
+      h('span', { class: 'explore-quote-mark', 'aria-hidden': 'true' }, '“'),
+      h('blockquote', {}, 'Some stories are easier to share when you can stay anonymous.'),
+      h('a', { href: '#/privacy' }, 'Your privacy matters ', h('span', { 'aria-hidden': 'true' }, '→'))));
+  shell('explore', h('div', { class: 'explore-layout' }, main, rail));
+  list.reload();
+  api('/community-stats').then((stats) => {
+    if (my !== navId) return;
+    const fmt = (n) => new Intl.NumberFormat().format(n);
+    userCount.textContent = fmt(stats.users);
+    confessionCount.textContent = fmt(stats.confessions);
+    userLabel.textContent = stats.users === 1 ? 'Total user' : 'Total users';
+    confessionLabel.textContent = stats.confessions === 1 ? 'Total confession' : 'Total confessions';
+  }).catch(() => {});
+}
+
+async function viewCompose(id) {
+  const my = navId;
+  const slot = h('div');
+  shell('create', h('div', { class: 'col' }, h('h1', { class: 'page-title' }, id ? 'Edit confession' : 'Create confession'), slot));
+  let c = null;
+  if (id) {
+    slot.textContent = 'Loading…';
+    try { c = await api('/confessions/' + id); } catch (e) { fail(e); if (my === navId) location.hash = '#/feed'; return; }
+    if (my !== navId) return;
+    if (!c.mine) { toast('You can only edit your own confessions.'); location.hash = '#/feed'; return; }
+  }
+  let draft = null;
+  if (!id) {
+    try { draft = JSON.parse(store.get(KEY.draft) || 'null'); } catch { draft = null; }
+  }
+  let cat = c ? c.category : (draft && draft.category) || '';
+  let previewing = false;
+  const ta = h('textarea', { class: 'input write', placeholder: 'Write something you\'ve never told anyone...', 'aria-label': 'Your confession' });
+  ta.value = c ? c.body : (draft && draft.body) || '';
+  const sensitiveCheck = h('input', { type: 'checkbox', id: 'compose-sensitive', checked: Boolean(c ? c.sensitive : draft && draft.sensitive) });
+  const sensitiveToggle = h('label', { class: 'saved-check compose-sensitive', for: 'compose-sensitive' },
+    sensitiveCheck,
+    'Mark as sensitive (blurs story behind a content warning)');
+
+  const pollQuestion = h('input', { class: 'input', type: 'text', maxlength: 120, placeholder: 'Ask a question (e.g. Should I tell them?)', 'aria-label': 'Poll question', value: (!id && draft && draft.pollQuestion) || '' });
+  const draftOpts = (!id && draft && Array.isArray(draft.pollOptions)) ? draft.pollOptions : [];
+  const pollOptionInputs = [
+    h('input', { class: 'input', type: 'text', maxlength: 60, placeholder: 'Option 1 (e.g. Yes)', 'aria-label': 'Poll option 1', value: draftOpts[0] || '' }),
+    h('input', { class: 'input', type: 'text', maxlength: 60, placeholder: 'Option 2 (e.g. No)', 'aria-label': 'Poll option 2', value: draftOpts[1] || '' }),
+  ];
+  for (let i = 2; i < Math.min(4, draftOpts.length); i++) {
+    pollOptionInputs.push(h('input', { class: 'input', type: 'text', maxlength: 60, placeholder: `Option ${i + 1}`, 'aria-label': `Poll option ${i + 1}`, value: draftOpts[i] }));
+  }
+  const draftStatus = h('span', { class: 'draft-status', role: 'status' });
+  const clearDraftBtn = h('button', {
+    class: 'link',
+    type: 'button',
+    hidden: !(draft && (draft.body || draft.category || draft.pollQuestion)),
+    onclick: () => {
+      store.del(KEY.draft);
+      cat = '';
+      ta.value = '';
+      sensitiveCheck.checked = false;
+      pollQuestion.value = '';
+      pollOptionInputs.forEach((inp) => { inp.value = ''; });
+      chips.querySelectorAll('button').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-selected', 'false'); b.setAttribute('aria-checked', 'false'); });
+      draftStatus.textContent = '';
+      clearDraftBtn.hidden = true;
+      sync();
+      toast('Draft cleared.');
+    },
+  }, 'Clear draft');
+  if (!id && draft && (draft.body || draft.category || draft.pollQuestion)) {
+    draftStatus.textContent = 'Draft restored · ';
+  }
+  function saveDraft() {
+    if (id) return;
+    const payload = {
+      category: cat,
+      body: ta.value,
+      sensitive: sensitiveCheck.checked,
+      pollQuestion: pollQuestion.value,
+      pollOptions: pollOptionInputs.map((i) => i.value),
+    };
+    const hasContent = payload.category || payload.body.trim() || payload.pollQuestion.trim() || payload.pollOptions.some((o) => o.trim());
+    if (hasContent) {
+      store.set(KEY.draft, JSON.stringify(payload));
+      draftStatus.textContent = 'Draft auto-saved · ';
+      clearDraftBtn.hidden = false;
+    } else {
+      store.del(KEY.draft);
+      draftStatus.textContent = '';
+      clearDraftBtn.hidden = true;
+    }
+  }
+  const pollOptionsList = h('div', { class: 'poll-editor-options' }, pollOptionInputs);
+  const addOptionBtn = h('button', { class: 'link', type: 'button', onclick: () => {
+    if (pollOptionInputs.length >= 4) return;
+    const idx = pollOptionInputs.length + 1;
+    const inp = h('input', { class: 'input', type: 'text', maxlength: 60, placeholder: `Option ${idx}`, 'aria-label': `Poll option ${idx}` });
+    pollOptionInputs.push(inp);
+    pollOptionsList.append(inp);
+    if (pollOptionInputs.length >= 4) addOptionBtn.hidden = true;
+  } }, '+ Add option');
+  const pollDisclosure = !id && h('details', { class: 'panel settings-disclosure compose-poll' },
+    h('summary', { class: 'settings-disclosure-summary' },
+      h('span', { class: 'settings-disclosure-copy' },
+        h('strong', {}, 'Add a poll (optional)'),
+        h('span', { class: 'settings-disclosure-description' }, 'Let readers vote on 2 to 4 options.')),
+      h('span', { class: 'settings-disclosure-icon', 'aria-hidden': 'true' }, '+')),
+    h('div', { class: 'settings-disclosure-body poll-editor-body' },
+      pollQuestion, pollOptionsList, addOptionBtn));
+  const count = h('span', {});
+  const pub = h('button', { class: 'btn primary', type: 'button' }, id ? 'Save changes' : 'Publish');
+  const pbtn = h('button', { class: 'btn ghost', type: 'button' }, 'Preview');
+  const chips = tabBar(CATS.map((x) => [x.slug, `${x.emoji} ${x.label}`]), () => cat, (k) => { cat = k; sync(); saveDraft(); }, 'chips');
+  const prev = h('div', { class: 'card preview', hidden: true });
+  const editor = h('div', {}, ta, h('div', { class: 'compose-meta' }, h('span', {}, 'Leave out names, emails and phone numbers. They can identify you.'), h('span', { class: 'compose-right-meta' }, draftStatus, clearDraftBtn, count)));
+  function sync() {
+    const n = chars(ta.value.trim());
+    count.textContent = `${n}/1000`;
+    count.className = 'count' + (n > 1000 ? ' over' : '');
+    pub.disabled = !cat || n < 10 || n > 1000;
+  }
+  ta.addEventListener('input', () => { sync(); saveDraft(); });
+  sensitiveCheck.addEventListener('change', saveDraft);
+  pollQuestion.addEventListener('input', saveDraft);
+  pollOptionInputs.forEach((inp) => inp.addEventListener('input', saveDraft));
+  pbtn.addEventListener('click', () => {
+    previewing = !previewing;
+    editor.hidden = previewing; prev.hidden = !previewing;
+    pbtn.textContent = previewing ? 'Keep editing' : 'Preview';
+    if (previewing) {
+      prev.replaceChildren(h('header', { class: 'card-head' }, seal(), h('div', { class: 'who' }, h('strong', {}, st.name), h('span', { class: 'tag' }, 'Preview')), cat ? catPill(cat) : h('span', { class: 'pill' }, 'No category yet')),
+        h('p', { class: 'story' }, ta.value.trim() || 'Nothing written yet.'));
+    }
+  });
+  let activeDq = !id ? st.dailyQuestion : null;
+  const dqBanner = h('div', { class: 'dq-compose-banner', hidden: !activeDq });
+  function paintDqBanner() {
+    if (!activeDq) { dqBanner.hidden = true; dqBanner.replaceChildren(); return; }
+    dqBanner.hidden = false;
+    dqBanner.replaceChildren(
+      h('div', { class: 'dq-head' }, h('span', { class: 'dq-eyebrow' }, 'Answering Question of the Day'),
+        h('button', { class: 'link', type: 'button', onclick: () => { activeDq = null; st.dailyQuestion = null; paintDqBanner(); } }, 'Remove prompt')),
+      h('strong', { class: 'dq-compose-q' }, activeDq.question));
+  }
+  paintDqBanner();
+
+  pub.addEventListener('click', async () => {
+    pub.disabled = true;
+    try {
+      const qVal = pollQuestion.value.trim();
+      const oVals = pollOptionInputs.map((i) => i.value.trim()).filter(Boolean);
+      const poll = !id && (qVal || oVals.length) ? { question: qVal, options: oVals } : undefined;
+      const body = { category: cat, body: ta.value.trim(), sensitive: sensitiveCheck.checked, ...(poll ? { poll } : {}), ...(activeDq ? { dailyQuestionId: activeDq.id } : {}) };
+      if (id) await api('/confessions/' + id, { method: 'PUT', body }); else { await api('/confessions', { method: 'POST', body }); store.del(KEY.draft); st.dailyQuestion = null; }
+      st.feed.sort = 'newest';
+      toast(id ? 'Changes saved.' : 'Published.');
+      location.hash = '#/feed';
+    } catch (e) { fail(e); sync(); }
+  });
+  slot.replaceChildren(
+    dqBanner,
+    h('label', { class: 'field-label' }, 'Category'), chips, editor, prev, sensitiveToggle, pollDisclosure,
+    h('div', { class: 'compose-actions' }, pub, pbtn, h('a', { class: 'btn quiet', href: '#/feed' }, 'Cancel')),
+    h('p', { class: 'fine', style: 'margin-top:1.4rem' }, 'If you\'re in immediate danger, contact local emergency services or someone you trust. Moderators can\'t respond in real time.'));
+  sync();
+  ta.focus();
+}
+
+function commentComposer(ph, label, submit, cancel) {
+  const ta = h('textarea', { class: 'input', rows: 3, placeholder: ph, 'aria-label': ph });
+  const cnt = h('span', { class: 'count' }, '0/500');
+  const btn = h('button', { class: 'btn primary', type: 'button', disabled: true }, label);
+  const sync = () => { const n = chars(ta.value.trim()); cnt.textContent = n + '/500'; cnt.classList.toggle('over', n > 500); btn.disabled = n < 1 || n > 500; };
+  ta.addEventListener('input', sync);
+  btn.addEventListener('click', async () => { btn.disabled = true; try { await submit(ta.value.trim()); } catch (e) { fail(e); sync(); } });
+  return h('div', { class: 'ccomposer' }, ta, h('div', { class: 'row' }, cnt, h('span', { class: 'grow' }), cancel && h('button', { class: 'btn quiet', type: 'button', onclick: cancel }, 'Cancel'), btn));
+}
+
+function commentEl(cm, replies, c, refresh) {
+  const slot = h('div');
+  const likeBtn = h('button', {
+    class: 'link c-like' + (cm.myLike ? ' on' : ''),
+    type: 'button',
+    'aria-pressed': String(Boolean(cm.myLike)),
+    onclick: async () => {
+      likeBtn.disabled = true;
+      try {
+        const updated = await api(`/comments/${cm.id}/like`, { method: cm.myLike ? 'DELETE' : 'PUT' });
+        cm.likes = updated.likes;
+        cm.myLike = updated.myLike;
+        likeBtn.className = 'link c-like' + (cm.myLike ? ' on' : '');
+        likeBtn.setAttribute('aria-pressed', String(Boolean(cm.myLike)));
+        likeBtn.textContent = cm.likes > 0 ? `❤️ ${cm.likes}` : '❤️ Like';
+      } catch (e) { fail(e); } finally { likeBtn.disabled = false; }
+    },
+  }, cm.likes > 0 ? `❤️ ${cm.likes}` : '❤️ Like');
+  const actions = h('div', { class: 'c-actions' }, likeBtn);
+  if (!cm.parentId) {
+    actions.append(h('button', { class: 'link', type: 'button', onclick: () => {
+      if (slot.firstChild) { slot.replaceChildren(); return; }
+      slot.replaceChildren(commentComposer('Write a reply…', 'Reply', async (body) => {
+        await api(`/confessions/${c.id}/comments`, { method: 'POST', body: { body, parentId: cm.id } }); await refresh();
+      }, () => slot.replaceChildren()));
+      slot.querySelector('textarea').focus();
+    } }, 'Reply'));
+  }
+  if (cm.mine) {
+    actions.append(h('button', { class: 'link', type: 'button', onclick: async () => {
+      if (!(await confirmDialog('Delete this comment?', 'Any replies to it will be removed too.'))) return;
+      try { await api('/comments/' + cm.id, { method: 'DELETE' }); toast('Deleted.'); refresh(); } catch (e) { fail(e); }
+    } }, 'Delete'));
+  } else {
+    actions.append(h('button', { class: 'link', type: 'button', onclick: () => reportDialog('comment', cm.id) }, 'Report'));
+  }
+  return h('div', { class: 'comment' },
+    h('div', { class: 'c-head' }, seal(true), h('strong', {}, cm.author), h('span', { class: 'meta' }, ago(cm.createdAt))),
+    h('p', { class: 'c-body' }, cm.body), actions, slot,
+    replies.length > 0 && h('div', { class: 'replies' }, replies.map((r) => commentEl(r, [], c, refresh))));
+}
+
+function viewDetail(id) {
+  const my = navId;
+  const slot = h('div', {}, 'Loading…');
+  shell('home', h('div', { class: 'col' },
+    h('a', { class: 'back', href: '#/feed', onclick: (e) => { if (history.length > 1) { e.preventDefault(); history.back(); } } }, icon('arrow-left', 18), 'Back'), slot));
+  async function render() {
+    try {
+      const [c, cm, rel] = await Promise.all([
+        api('/confessions/' + id),
+        api(`/confessions/${id}/comments?sort=${st.detailSort}`),
+        api(`/confessions/${id}/related`).catch(() => ({ items: [] })),
+      ]);
+      if (my !== navId) return;
+      const by = {};
+      cm.items.forEach((x) => { (by[x.parentId || 0] = by[x.parentId || 0] || []).push(x); });
+      const sortTabs = tabBar([['oldest', 'Oldest'], ['top', 'Most liked']], () => st.detailSort, (k) => { st.detailSort = k; render(); });
+      const catInfo = CATMAP[c.category] || { emoji: '', label: c.category };
+      const relatedSection = rel.items && rel.items.length > 0 && h('section', { class: 'related-section', 'aria-label': 'Similar stories' },
+        h('h2', {}, `More in ${catInfo.emoji} ${catInfo.label}`),
+        h('div', { class: 'related-grid' }, rel.items.map((item) => h('a', { class: 'related-card', href: '#/confession/' + item.id },
+          h('div', { class: 'related-head' }, h('strong', {}, item.author), h('span', { class: 'meta' }, ago(item.createdAt))),
+          h('p', {}, item.snippet)))));
+      slot.replaceChildren(
+        storyCard(c, { onGone: () => { location.hash = '#/feed'; } }),
+        h('section', { class: 'comments', 'aria-label': 'Comments' },
+          h('div', { class: 'comments-head' }, h('h2', {}, `Comments (${cm.items.length})`), cm.items.length > 1 && sortTabs),
+          commentComposer('Say something kind…', 'Post comment', async (body) => {
+            await api(`/confessions/${id}/comments`, { method: 'POST', body: { body } }); toast('Comment posted.'); await render();
+          }),
+          cm.items.length ? h('div', {}, (by[0] || []).map((x) => commentEl(x, by[x.id] || [], c, render))) : h('p', { class: 'muted' }, 'No comments yet. Be the first to reply with kindness.')),
+        relatedSection);
+    } catch (e) {
+      if (my !== navId || e.silent) return;
+      slot.replaceChildren(emptyState('Story not found', 'It may have been deleted or removed by a moderator.', ['Back to stories', '#/feed']));
+    }
+  }
+  render();
+}
+
+function viewActivity() {
+  const a = st.activity = st.activity || { tab: 'mine' };
+  const empties = {
+    mine: emptyState('You haven\'t shared anything yet', 'Your confessions will appear here.', ['Create Confession', '#/create']),
+    comments: emptyState('No comments yet', 'Comments you write will appear here.', ['Browse stories', '#/feed']),
+    liked: emptyState('No reactions yet', 'Stories you react to will appear here.', ['Browse stories', '#/feed']),
+    saved: emptyState('No saved stories yet', 'Tap Save on any confession to keep it here for later.', ['Browse stories', '#/feed']),
+  };
+  const commentItem = (cm) => h('a', { class: 'my-comment', href: '#/confession/' + cm.confessionId },
+    h('p', { class: 'on' }, `On “${cm.confessionSnippet}${cm.confessionSnippet.length >= 90 ? '…' : ''}”`), h('p', {}, cm.body), h('span', { class: 'meta' }, ago(cm.createdAt)));
+  const holder = h('div');
+  const confessionCount = h('strong', {}, '—');
+  const reactionCount = h('strong', {}, '—');
+  const commentCount = h('strong', {}, '—');
+  const summaryStatus = h('p', { class: 'activity-summary-status', role: 'status' }, 'Loading your activity…');
+  const recentList = h('ol', { class: 'activity-timeline', 'aria-live': 'polite' });
+  const summarySlot = h('div', { class: 'activity-summary-content', 'aria-busy': 'true' },
+    h('div', { class: 'activity-primary-stat' }, confessionCount, h('span', {}, 'Total confessions')),
+    h('div', { class: 'activity-secondary-stats' },
+      h('div', {}, h('span', { class: 'activity-stat-icon', 'aria-hidden': 'true' }, '♥'), reactionCount, h('span', {}, 'Reactions received')),
+      h('div', {}, h('span', { class: 'activity-stat-icon', 'aria-hidden': 'true' }, '◯'), commentCount, h('span', {}, 'Comments received'))),
+    summaryStatus);
+  const statsPanel = h('section', { class: 'activity-panel activity-stats-panel' },
+    h('h2', {}, icon('clock', 19), 'Activity stats'), summarySlot);
+  const recentPanel = h('section', { class: 'activity-panel activity-recent-panel' },
+    h('div', { class: 'activity-panel-heading' }, h('h2', {}, icon('clock', 19), 'Recent activity')),
+    recentList);
+  async function loadSummary() {
+    summarySlot.setAttribute('aria-busy', 'true');
+    summaryStatus.replaceChildren('Loading your activity…');
+    try {
+      const data = await api('/me/activity-summary');
+      const format = (n) => new Intl.NumberFormat().format(n);
+      confessionCount.textContent = format(data.stats.confessions);
+      reactionCount.textContent = format(data.stats.reactionsReceived);
+      commentCount.textContent = format(data.stats.commentsReceived);
+      const messages = {
+        published: 'You shared a confession',
+        received_reaction: 'Someone reacted to your confession',
+        received_comment: 'Someone commented on your confession',
+        commented: 'You commented on a story',
+      };
+      recentList.replaceChildren(...data.recent.map((event) => {
+        const reaction = REACTIONS.find(([key]) => key === event.reactionType);
+        const title = event.type === 'reacted'
+          ? `You reacted${reaction ? ` with ${reaction[2]}` : ''} to a story`
+          : messages[event.type] || 'Activity on a story';
+        const mark = event.type === 'published' ? '✦'
+          : event.type === 'received_comment' || event.type === 'commented' ? '◯'
+            : reaction ? reaction[1] : '♥';
+        const snippet = [...event.body].length > 78 ? [...event.body].slice(0, 78).join('') + '…' : event.body;
+        return h('li', {}, h('a', { class: 'activity-event', href: '#/confession/' + event.confessionId },
+          h('span', { class: 'activity-event-mark', 'aria-hidden': 'true' }, mark),
+          h('span', { class: 'activity-event-copy' },
+            h('strong', {}, title),
+            h('span', { class: 'activity-event-snippet' }, `“${snippet}”`),
+            h('span', { class: 'meta' }, ago(event.createdAt)))));
+      }));
+      if (!data.recent.length) {
+        recentList.replaceChildren(h('li', { class: 'activity-no-events' }, 'Your recent confessions, comments and reactions will appear here.'));
+      }
+      summaryStatus.replaceChildren();
+    } catch (e) {
+      if (e.silent) return;
+      recentList.replaceChildren();
+      summaryStatus.replaceChildren(
+        h('span', { class: 'error' }, e.message),
+        h('button', { class: 'link', type: 'button', onclick: loadSummary }, 'Try again'));
+    } finally {
+      summarySlot.setAttribute('aria-busy', 'false');
+    }
+  }
+  function mount() {
+    const path = { mine: '/me/confessions', comments: '/me/comments', liked: '/me/reactions', saved: '/me/bookmarks' }[a.tab];
+    const renderItem = a.tab === 'comments' ? commentItem : (c, check) => storyCard(c, {
+      onGone: () => { check(); loadSummary(); },
+      onUpdate: () => { loadSummary(); if (a.tab === 'liked' || a.tab === 'saved') mount(); },
+    });
+    const list = storyList((p) => api(`${path}?page=${p}`), empties[a.tab], renderItem);
+    holder.replaceChildren(list.el);
+    list.reload();
+  }
+  const tabs = tabBar([['mine', 'My Confessions'], ['comments', 'My Comments'], ['liked', 'Liked'], ['saved', 'Saved']], () => a.tab, (k) => { a.tab = k; mount(); });
+  tabs.classList.add('activity-tabs');
+  const main = h('section', { class: 'activity-main', 'aria-label': 'Your activity' },
+    h('header', { class: 'activity-heading' },
+      h('h1', { class: 'activity-title' }, 'My Activity ', h('span', { 'aria-hidden': 'true' }, '♡')),
+      h('p', {}, 'Manage your confessions, check reactions and keep track of your activity.')),
+    tabs, holder);
+  const rail = h('aside', { class: 'activity-rail', 'aria-label': 'Activity summary' },
+    statsPanel, recentPanel);
+  st.unread = 0;
+  api('/me/notifications/read', { method: 'POST' }).catch(() => {});
+  shell('activity', h('div', { class: 'activity-layout' }, main, rail));
+  mount();
+  loadSummary();
+}
+
+function viewSettings() {
+  const username = authField('settings-username', 'Username', 'text', { maxlength: 30, autocomplete: 'username' });
+  username.input.value = st.username;
+  const usernameError = h('p', { class: 'error', role: 'alert', hidden: true });
+  const saveUsername = h('button', { class: 'btn primary', type: 'submit' }, 'Save username');
+  const usernameForm = h('form', { class: 'settings-form', onsubmit: async (e) => {
+    e.preventDefault(); usernameError.hidden = true; saveUsername.disabled = true;
+    try {
+      const r = await api('/me', { method: 'PATCH', body: { username: username.input.value } });
+      st.username = r.username; st.name = r.name; toast('Username updated. Your activity is unchanged.'); viewSettings();
+    } catch (ex) { usernameError.textContent = ex.message; usernameError.hidden = false; saveUsername.disabled = false; }
+  } }, username.label, username.input, usernameError, saveUsername);
+
+  const currentPassword = authField('settings-current-password', 'Current password', 'password', { maxlength: 128, autocomplete: 'current-password' });
+  const newPassword = authField('settings-new-password', 'New password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
+  const confirmPassword = authField('settings-confirm-password', 'Confirm new password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
+  const passwordError = h('p', { class: 'error', role: 'alert', hidden: true });
+  const savePassword = h('button', { class: 'btn primary', type: 'submit' }, 'Change password');
+  const passwordForm = h('form', { class: 'settings-form', onsubmit: async (e) => {
+    e.preventDefault(); passwordError.hidden = true; savePassword.disabled = true;
+    try {
+      await api('/me/password', { method: 'POST', body: {
+        currentPassword: currentPassword.input.value,
+        newPassword: newPassword.input.value,
+        confirmPassword: confirmPassword.input.value,
+      } });
+      currentPassword.input.value = ''; newPassword.input.value = ''; confirmPassword.input.value = '';
+      toast('Password changed. Other signed-in sessions were logged out.');
+    } catch (ex) { passwordError.textContent = ex.message; passwordError.hidden = false; }
+    savePassword.disabled = false;
+  } }, currentPassword.label, currentPassword.control, newPassword.label, newPassword.control,
+  h('p', { class: 'field-hint' }, 'Use at least 4 characters.'),
+  confirmPassword.label, confirmPassword.control, passwordError, savePassword);
+
+  const recoveryPassword = authField('recovery-current-password', 'Verify with your password', 'password', { maxlength: 128, autocomplete: 'current-password' });
+  const recoveryError = h('p', { class: 'error', role: 'alert', hidden: true });
+  const newRecoveryCode = h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
+    recoveryError.hidden = true; newRecoveryCode.disabled = true;
+    try {
+      const r = await api('/me/recovery-code', { method: 'POST', body: { currentPassword: recoveryPassword.input.value } });
+      recoveryPassword.input.value = ''; st.recoveryCode = r.recoveryCode; location.hash = '#/recovery-code';
+    } catch (ex) { recoveryError.textContent = ex.message; recoveryError.hidden = false; }
+    newRecoveryCode.disabled = false;
+  } }, 'Generate new recovery code');
+
+  const logout = h('button', { class: 'btn danger', type: 'button', onclick: async () => {
+    logout.disabled = true;
+    try {
+      await api('/auth/logout', { method: 'POST' });
+      endSession(); st.activity = null; toast('You are logged out.'); location.hash = '#/';
+    } catch (ex) { fail(ex); logout.disabled = false; }
+  } }, 'Log out');
+
+  const passwordDisclosure = h('details', { class: 'panel settings-disclosure' },
+    h('summary', { class: 'settings-disclosure-summary' },
+      h('span', { class: 'settings-disclosure-copy' },
+        h('strong', {}, 'Change password'),
+        h('span', { class: 'settings-disclosure-description' }, 'Update the password you use to sign in.')),
+      h('span', { class: 'settings-disclosure-icon', 'aria-hidden': 'true' }, '+')),
+    h('div', { class: 'settings-disclosure-body' },
+      h('p', {}, 'Use a strong password you do not use elsewhere.'), passwordForm));
+  const recoveryDisclosure = h('details', { class: 'panel settings-disclosure' },
+    h('summary', { class: 'settings-disclosure-summary' },
+      h('span', { class: 'settings-disclosure-copy' },
+        h('strong', {}, 'Recovery code'),
+        h('span', { class: 'settings-disclosure-description' }, 'View or replace your password recovery code.')),
+      h('span', { class: 'settings-disclosure-icon', 'aria-hidden': 'true' }, '+')),
+    h('div', { class: 'settings-disclosure-body' },
+      h('p', {}, 'Your recovery code is the only way to reset your password. Generating a new one invalidates the previous code.'),
+      recoveryPassword.label, recoveryPassword.control, recoveryError, newRecoveryCode));
+  passwordDisclosure.addEventListener('toggle', () => {
+    if (passwordDisclosure.open) recoveryDisclosure.open = false;
+  });
+  recoveryDisclosure.addEventListener('toggle', () => {
+    if (recoveryDisclosure.open) passwordDisclosure.open = false;
+  });
+
+  const mutesSlot = h('p', { class: 'muted' }, 'Loading muted authors…');
+  api('/me/mutes').then((res) => {
+    if (!res.items.length) {
+      mutesSlot.replaceWith(h('p', { class: 'muted' }, 'You haven\'t muted any anonymous authors.'));
+      return;
+    }
+    const listEl = h('ul', { class: 'mutes-list', role: 'list' }, res.items.map((m) => {
+      const li = h('li', { class: 'mute-row' },
+        h('strong', {}, m.author),
+        h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
+          await api('/me/mutes/' + m.id, { method: 'DELETE' });
+          li.remove();
+          toast(`Unmuted ${m.author}.`);
+          if (!listEl.children.length) listEl.replaceWith(h('p', { class: 'muted' }, 'You haven\'t muted any anonymous authors.'));
+        } }, 'Unmute'));
+      return li;
+    }));
+    mutesSlot.replaceWith(listEl);
+  }).catch(() => { mutesSlot.textContent = 'Could not load muted authors.'; });
+
+  const prefsSlot = h('p', { class: 'muted' }, 'Loading notification preferences…');
+  api('/me/notification-prefs').then(({ prefs }) => {
+    const items = [
+      ['reactions', 'Reactions on your stories'],
+      ['comments', 'Comments on your stories'],
+      ['replies', 'Replies to your comments'],
+      ['commentLikes', 'Likes on your comments'],
+      ['dailyQuestion', 'Interactions on your Question of the Day answers'],
+    ];
+    const boxes = Object.fromEntries(items.map(([k]) => [k, h('input', { type: 'checkbox', checked: prefs[k] !== false })]));
+    const savePrefs = async () => {
+      const next = Object.fromEntries(items.map(([k]) => [k, boxes[k].checked]));
+      try { await api('/me/notification-prefs', { method: 'PUT', body: next }); toast('Notification preferences saved.'); }
+      catch (e) { fail(e); }
+    };
+    items.forEach(([k]) => boxes[k].addEventListener('change', savePrefs));
+    prefsSlot.replaceWith(h('div', { class: 'notif-prefs-list' },
+      items.map(([k, label]) => h('label', { class: 'saved-check' }, boxes[k], ' ', label))));
+  }).catch(() => { prefsSlot.textContent = 'Could not load notification preferences.'; });
+
+  shell('settings', h('div', { class: 'col' }, h('h1', { class: 'page-title' }, 'Account settings'),
+    h('section', { class: 'panel' }, h('h2', {}, 'Username'), h('p', {}, 'This is how your confessions and comments are signed. Changing it does not affect your activity.'), usernameForm),
+    h('section', { class: 'panel' }, h('h2', {}, 'Notification preferences'), h('p', {}, 'Choose which anonymous notifications you want to receive.'), prefsSlot),
+    h('section', { class: 'panel' }, h('h2', {}, 'Muted authors'), h('p', {}, 'Confessions from muted authors are hidden from your Feed and Explore.'), mutesSlot),
+    passwordDisclosure,
+    recoveryDisclosure,
+    h('section', { class: 'panel' }, h('h2', {}, 'Your privacy'),
+      h('p', {}, 'Your account uses a username and password only. No real name, email or phone number is required. Authentication uses a private, persistent, secure cookie.')),
+    h('section', { class: 'panel' }, h('h2', {}, 'Read more'), h('div', { class: 'links' },
+      h('a', { class: 'btn ghost', href: '#/guidelines' }, 'Community guidelines'), h('a', { class: 'btn ghost', href: '#/privacy' }, 'Privacy information'))),
+    h('section', { class: 'panel' }, h('h2', {}, 'Sign out'), h('p', {}, 'You can sign back in anytime with your username and password.'), logout)));
+}
+
+/* ---------- Router ---------- */
+const routes = [
+  [/^\/$/, () => viewLanding(), true],
+  [/^\/start$/, () => viewStart(), true],
+  [/^\/register$/, () => viewRegister(), true],
+  [/^\/login$/, () => viewLogin(), true],
+  [/^\/forgot$/, () => viewForgot(), true],
+  [/^\/recovery-code$/, () => viewRecoveryCode(), true],
+  [/^\/(about|guidelines|privacy|contact)$/, (m) => viewPage(m[1]), true],
+  [/^\/feed$/, () => viewFeed()],
+  [/^\/explore$/, () => viewExplore()],
+  [/^\/notifications$/, () => viewNotifications()],
+  [/^\/questions$/, () => viewQuestions()],
+  [/^\/questions\/(\d+)$/, (m) => viewQuestionResponses(Number(m[1]))],
+  [/^\/create$/, () => viewCompose()],
+  [/^\/edit\/(\d+)$/, (m) => viewCompose(Number(m[1]))],
+  [/^\/confession\/(\d+)$/, (m) => viewDetail(Number(m[1]))],
+  [/^\/activity$/, () => viewActivity()],
+  [/^\/settings$/, () => viewSettings()],
+];
+
+let boot;
+async function render() {
+  navId++;
+  const path = location.hash.replace(/^#/, '') || '/';
+  if (!boot) {
+    boot = (async () => {
+      const [c, cfg] = await Promise.all([api('/categories', { auth: false }), api('/config', { auth: false })]);
+      CATS = c.items; CATMAP = Object.fromEntries(CATS.map((x) => [x.slug, x])); st.contactEmail = cfg.contactEmail;
+      try {
+        const account = await api('/auth/session', { auth: false });
+        st.name = account.name; st.username = account.username; st.isAdmin = Boolean(account.isAdmin);
+        store.del(KEY.legacyToken); store.del(KEY.legacyName);
+        refreshUnreadCount();
+      } catch (e) {
+        if (e.status !== 401) throw e;
+        st.name = null; st.username = null; st.isAdmin = false;
+      }
+    })();
+  }
+  try { await boot; } catch (e) { boot = null; app.replaceChildren(emptyState('Can\'t load Afterthought', e.message)); return; }
+  for (const [re, fn, pub] of routes) {
+    const m = re.exec(path);
+    if (!m) continue;
+    if (!pub && !st.username) { st.next = '#' + path; location.hash = '#/login'; return; }
+    window.scrollTo(0, 0);
+    fn(m);
+    requestAnimationFrame(() => {
+      const main = document.querySelector('#main');
+      if (main) main.focus({ preventScroll: true });
+    });
+    return;
+  }
+  location.hash = '#/';
+}
+window.addEventListener('hashchange', render);
+render();
+})();
