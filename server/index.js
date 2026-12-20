@@ -11,7 +11,7 @@ const PAGE_SIZE = 10;
 const AUTH_TTL = 30 * 24 * 60 * 60 * 1000;
 const SESSION_COOKIE = 'confess_session';
 const CSRF_COOKIE = 'confess_csrf';
-const REACTIONS = ['love', 'support', 'feel_you', 'heartbroken', 'haha'];
+const REACTIONS = ['love', 'support', 'feel_you', 'haha', 'heartbroken', 'really'];
 const REPORT_REASONS = ['inappropriate', 'harassment', 'hate', 'spam', 'personal_info', 'threat'];
 
 fs.mkdirSync(dataDir, { recursive: true });
@@ -154,7 +154,7 @@ app.use((req, res, next) => {
   });
   next();
 });
-app.use(express.json({ limit: '20kb' }));
+app.use(express.json({ limit: '512kb' }));
 app.use('/api', rateLimit({ keyPrefix: 'api-ip', max: 120, windowMs: 60e3 }));
 app.use('/api/admin', rateLimit({ keyPrefix: 'admin-ip', max: 60, windowMs: 60e3 }));
 app.use('/api', (req, res, next) => {
@@ -202,6 +202,47 @@ async function issueAuthSession(userId, res) {
   await withTransaction((session) => storeAuthSession(userId, token, csrfToken, now(), session));
   setAuthCookies(res, token, csrfToken);
 }
+const ipGeoCache = new Map();
+function clientIp(req) {
+  const fwd = (req.get('x-forwarded-for') || '').split(',')[0].trim();
+  const raw = fwd || req.ip || '';
+  return raw.replace(/^::ffff:/, '');
+}
+function isPrivateIp(ip) {
+  return !ip || ip === '127.0.0.1' || ip === '::1' || ip.startsWith('10.') || ip.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip);
+}
+async function detectCountry(req) {
+  const hdrCode = (req.get('cf-ipcountry') || req.get('x-vercel-ip-country') || req.get('x-country-code') || req.get('cloudfront-viewer-country') || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(hdrCode) && hdrCode !== 'XX') {
+    let country = hdrCode;
+    try { country = new Intl.DisplayNames(['en'], { type: 'region' }).of(hdrCode) || hdrCode; } catch { /* ignore */ }
+    return { country, countryCode: hdrCode, locationApprox: true };
+  }
+  const ip = clientIp(req);
+  if (isPrivateIp(ip)) return { country: 'Local / Private Network', countryCode: 'LOCAL', locationApprox: true };
+  if (ipGeoCache.has(ip)) return ipGeoCache.get(ip);
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1200);
+    const res = await fetch(`https://ipapi.co/${encodeURIComponent(ip)}/json/`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    const data = await res.json().catch(() => null);
+    if (data && data.country_name && data.country_code) {
+      const geo = { country: String(data.country_name), countryCode: String(data.country_code).toUpperCase(), locationApprox: true };
+      ipGeoCache.set(ip, geo);
+      return geo;
+    }
+  } catch { /* fallback */ }
+  const fallback = { country: 'Unknown', countryCode: 'UNK', locationApprox: true };
+  ipGeoCache.set(ip, fallback);
+  return fallback;
+}
+function requireNotBlocked(req) {
+  if (req.session && req.session.blocked) {
+    bad('Your account has been suspended from posting and commenting.', 403);
+  }
+}
+
 function auth(req, res, next) {
   Promise.resolve().then(async () => {
     const token = cookieValue(req, SESSION_COOKIE);
@@ -226,11 +267,21 @@ function auth(req, res, next) {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && (!csrfValid || !safeEqual(csrfToken, req.get('x-csrf-token') || ''))) {
       bad('This request could not be verified. Refresh and try again.', 403);
     }
+    const t = now();
+    if (!account.lastActiveAt || t - account.lastActiveAt > 60000 || !account.countryCode) {
+      const geoPromise = !account.countryCode ? detectCountry(req) : Promise.resolve(null);
+      geoPromise.then((geo) => getDb().collection('accounts').updateOne(
+        { id: account.id },
+        { $set: { lastActiveAt: t, ...(geo || {}) } },
+      )).catch(() => {});
+    }
     req.session = {
       id: authSession.userId,
       name: user.displayName,
       username: account.username,
       isAdmin: account.usernameKey === ADMIN_USERNAME,
+      blocked: Boolean(account.blocked),
+      blockedReason: account.blockedReason || '',
       authSessionId: authSession.id,
       csrfToken: csrfValid ? csrfToken : '',
     };
@@ -278,11 +329,13 @@ app.get('/api/categories', wrap(async () => ({
 app.get('/api/config', wrap(() => ({ contactEmail: process.env.CONTACT_EMAIL || '' })));
 app.get('/api/community-stats', auth, wrap(async () => {
   const db = getDb();
-  const [users, confessions] = await Promise.all([
+  const fiveMinAgo = now() - 5 * 60e3;
+  const [users, confessions, online] = await Promise.all([
     db.collection('accounts').countDocuments({ usernameKey: { $ne: ADMIN_USERNAME } }),
     db.collection('confessions').countDocuments({ status: 'visible' }),
+    db.collection('accounts').countDocuments({ usernameKey: { $ne: ADMIN_USERNAME }, lastActiveAt: { $gte: fiveMinAgo } }),
   ]);
-  return { users, confessions };
+  return { users, confessions, online };
 }));
 
 app.post('/api/auth/register', wrap(async (req, res) => {
@@ -309,6 +362,7 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   const sessionToken = crypto.randomBytes(32).toString('base64url');
   const csrfToken = crypto.randomBytes(32).toString('base64url');
   const createdAt = now();
+  const geo = await detectCountry(req);
   const userId = legacy ? legacy.id : await nextId('sessions');
   try {
     await withTransaction(async (session) => {
@@ -329,6 +383,9 @@ app.post('/api/auth/register', wrap(async (req, res) => {
         passwordHash,
         recoveryHash,
         createdAt,
+        lastActiveAt: createdAt,
+        blocked: false,
+        ...geo,
       }, { session });
       await storeAuthSession(userId, sessionToken, csrfToken, createdAt, session);
     });
@@ -545,9 +602,9 @@ app.delete('/api/admin/daily-questions/:id', adminAuth, wrap(async (req) => {
 
 app.get('/api/auth/session', auth, wrap(async (req, res) => {
   if (!req.session.csrfToken) await rotateCsrf(req, res);
-  return { name: req.session.name, username: req.session.username, isAdmin: Boolean(req.session.isAdmin) };
+  return { name: req.session.name, username: req.session.username, isAdmin: Boolean(req.session.isAdmin), blocked: Boolean(req.session.blocked), blockedReason: req.session.blockedReason || '' };
 }));
-app.get('/api/me', auth, wrap((req) => ({ name: req.session.name, username: req.session.username, isAdmin: Boolean(req.session.isAdmin) })));
+app.get('/api/me', auth, wrap((req) => ({ name: req.session.name, username: req.session.username, isAdmin: Boolean(req.session.isAdmin), blocked: Boolean(req.session.blocked) })));
 app.patch('/api/me', auth, wrap(async (req) => {
   const { username, key } = cleanUsername(req.body && req.body.username);
   if (key === ADMIN_USERNAME && !req.session.isAdmin) bad('That username is reserved.', 409);
@@ -694,6 +751,7 @@ function shapeConfession(row, me) {
     editedAt: row.editedAt ?? null,
     sensitive: Boolean(row.sensitive),
     bookmarked: Boolean(row.bookmarkedRows && row.bookmarkedRows.length),
+    customCategory: row.customCategory || null,
     poll,
     dailyQuestion: row.dailyQuestionRow ? { id: row.dailyQuestionRow.id, question: row.dailyQuestionRow.question } : null,
     mine: row.sessionId === me,
@@ -861,11 +919,29 @@ async function categoryExists(slug) {
   return !!(await getDb().collection('categories').findOne({ slug }, { projection: { _id: 1 } }));
 }
 
+const PROHIBITED_CATEGORY_RE = /\b(?:sex|sexual|sexually|porn|porno|pornography|nsfw|18\+|adult|xxx|nude|nudes|naked|erotic|erotica|hentai|fetish|bdsm|onlyfans|escort|hookup|prostitut|strip|stripper|milf|incest|kink|kinky|horny|dick|cock|pussy|boobs|tits|cum|orgasm|masturbat|blowjob|handjob|anal|rape|incel)\b/i;
+
+async function resolveCategory(category, customCategory) {
+  if (typeof customCategory === 'string' && customCategory.trim()) {
+    const label = customCategory.normalize('NFKC').replace(/[\u0000-\u001F\u007F]/g, '').replace(/\s+/g, ' ').trim();
+    const len = chars(label);
+    if (len < 2 || len > 30) bad('Custom category must be 2 to 30 characters.');
+    if (PROHIBITED_CATEGORY_RE.test(label)) bad('That category name is not allowed. Please choose a different topic.', 422);
+    if (!/^[a-zA-Z0-9\s&'-]+$/.test(label)) bad('Custom category can only contain letters, numbers, spaces, and hyphens.');
+    const existing = await getDb().collection('categories').findOne({ label: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+    if (existing) return { category: existing.slug, customCategory: null };
+    const slug = 'custom:' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return { category: slug, customCategory: label };
+  }
+  if (typeof category !== 'string' || !await categoryExists(category)) bad('Choose a category.');
+  return { category, customCategory: null };
+}
+
 app.get('/api/confessions', auth, wrap(async (req) => {
   const { sort, category, q, page } = req.query;
-  if (category && (typeof category !== 'string' || !await categoryExists(category))) bad('Unknown category.');
+  if (category && (typeof category !== 'string' || (!category.startsWith('custom:') && !await categoryExists(category)))) bad('Unknown category.');
   const term = typeof q === 'string' ? q.trim().slice(0, 80) : '';
-  const cleanSort = sort === 'newest' || sort === 'discussed' ? sort : 'liked';
+  const cleanSort = sort === 'liked' || sort === 'discussed' ? sort : 'newest';
   return list(req.session.id, { category, term, sort: cleanSort, page });
 }));
 app.get('/api/confessions/:id', auth, wrap((req) => one(req.session.id, pid(req))));
@@ -922,7 +998,7 @@ const PREF_KEY_BY_TYPE = {
   comment_like: 'commentLikes',
   daily_question: 'dailyQuestion',
 };
-const REACTION_EMOJI = { love: '❤️', support: '🫂', feel_you: '🥺', heartbroken: '💔', haha: '😂' };
+const REACTION_EMOJI = { love: '🫶', support: '🫂', feel_you: '✨', haha: '😂', heartbroken: '😔', really: '🙄' };
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
@@ -1029,10 +1105,10 @@ app.get('/api/daily-questions/:id/responses', auth, wrap(async (req) => {
 }));
 
 app.post('/api/confessions', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   limit('post:' + req.session.id, 10, 15 * 60e3);
-  const body = cleanText(req.body && req.body.body, 10, 1000, 'Your confession');
-  const category = req.body.category;
-  if (typeof category !== 'string' || !await categoryExists(category)) bad('Choose a category.');
+  const body = cleanText(req.body && req.body.body, 10, 100000, 'Your confession');
+  const { category, customCategory } = await resolveCategory(req.body && req.body.category, req.body && req.body.customCategory);
   const sensitive = Boolean(req.body && req.body.sensitive);
   const poll = cleanPoll(req.body && req.body.poll);
   let dailyQuestionId = null;
@@ -1050,7 +1126,7 @@ app.post('/api/confessions', auth, wrap(async (req) => {
   }
   const id = await nextId('confessions');
   await getDb().collection('confessions').insertOne({
-    id, sessionId: req.session.id, category, body, sensitive, ...(poll ? { poll } : {}), ...(dailyQuestionId ? { dailyQuestionId } : {}), createdAt: now(), editedAt: null, status: 'visible',
+    id, sessionId: req.session.id, category, ...(customCategory ? { customCategory } : {}), body, sensitive, ...(poll ? { poll } : {}), ...(dailyQuestionId ? { dailyQuestionId } : {}), createdAt: now(), editedAt: null, status: 'visible',
   });
   return one(req.session.id, id);
 }));
@@ -1063,12 +1139,12 @@ async function ownConfession(req) {
   return id;
 }
 app.put('/api/confessions/:id', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   const id = await ownConfession(req);
-  const body = cleanText(req.body && req.body.body, 10, 1000, 'Your confession');
-  const category = req.body.category;
-  if (typeof category !== 'string' || !await categoryExists(category)) bad('Choose a category.');
+  const body = cleanText(req.body && req.body.body, 10, 100000, 'Your confession');
+  const { category, customCategory } = await resolveCategory(req.body && req.body.category, req.body && req.body.customCategory);
   const sensitive = Boolean(req.body && req.body.sensitive);
-  await getDb().collection('confessions').updateOne({ id }, { $set: { body, category, sensitive, editedAt: now() } });
+  await getDb().collection('confessions').updateOne({ id }, { $set: { body, category, customCategory: customCategory || null, sensitive, editedAt: now() } });
   return one(req.session.id, id);
 }));
 app.delete('/api/confessions/:id', auth, wrap(async (req) => {
@@ -1156,6 +1232,7 @@ app.delete('/api/admin/daily-questions/:id', adminAuth, wrap(async (req) => {
 }));
 
 app.put('/api/confessions/:id/poll', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   const id = pid(req);
   const optionIndex = Number(req.body && req.body.optionIndex);
   const confession = await getDb().collection('confessions').findOne({ id, status: 'visible' }, { projection: { poll: 1 } });
@@ -1268,6 +1345,7 @@ app.delete('/api/confessions/:id/bookmark', auth, wrap(async (req) => {
 }));
 
 app.put('/api/confessions/:id/reaction', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   const id = pid(req);
   const type = req.body && req.body.type;
   if (!REACTIONS.includes(type)) bad('Unknown reaction.');
@@ -1310,6 +1388,7 @@ function shapeComment(row, me) {
     parentId: row.parentId ?? null,
     body: row.body,
     author: row.author,
+    mentions: Array.isArray(row.mentions) ? row.mentions : [],
     createdAt: row.createdAt,
     mine: row.sessionId === me,
     likes: likeRows.length,
@@ -1353,15 +1432,17 @@ app.get('/api/confessions/:id/comments', auth, wrap(async (req) => {
   return { items: rows.map((row) => shapeComment(row, req.session.id)) };
 }));
 app.post('/api/confessions/:id/comments', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   limit('comment:' + req.session.id, 20, 5 * 60e3);
   const id = pid(req);
-  const confession = await getDb().collection('confessions').findOne({ id, status: 'visible' }, { projection: { sessionId: 1, body: 1, dailyQuestionId: 1 } });
+  const db = getDb();
+  const confession = await db.collection('confessions').findOne({ id, status: 'visible' }, { projection: { sessionId: 1, body: 1, dailyQuestionId: 1 } });
   if (!confession) bad('That story is not available.', 404);
   const body = cleanText(req.body && req.body.body, 1, 500, 'Your comment');
   let parentId = null;
   let parentAuthorId = null;
   if (req.body.parentId != null) {
-    const parent = await getDb().collection('comments').findOne(
+    const parent = await db.collection('comments').findOne(
       { id: Number(req.body.parentId), confessionId: id, status: 'visible' },
       { projection: { id: 1, parentId: 1, sessionId: 1 } },
     );
@@ -1369,17 +1450,46 @@ app.post('/api/confessions/:id/comments', auth, wrap(async (req) => {
     parentId = parent.parentId || parent.id;
     parentAuthorId = parent.sessionId;
   }
+  const hasAt = body.includes('@');
+  let mentionedAccounts = [];
+  if (hasAt) {
+    const simpleMentions = [...new Set((body.match(/@([a-zA-Z0-9_.-]{2,30})/g) || []).map((m) => m.slice(1).toLowerCase()))];
+    const afterAt = [...new Set((body.match(/@([^\n@]{2,30})/g) || []).flatMap((m) => {
+      const s = m.slice(1).trim();
+      const words = s.split(/\s+/);
+      const cands = [];
+      for (let i = 1; i <= Math.min(3, words.length); i++) cands.push(words.slice(0, i).join(' ').toLowerCase());
+      return cands;
+    }))];
+    const candidates = [...new Set([...simpleMentions, ...afterAt])];
+    if (candidates.length) {
+      mentionedAccounts = await db.collection('accounts').find({ usernameKey: { $in: candidates } }, { projection: { id: 1, username: 1, usernameKey: 1 } }).toArray();
+    }
+  }
+  const mentions = mentionedAccounts.map((a) => a.username);
   const commentId = await nextId('comments');
   const createdAt = now();
-  await getDb().collection('comments').insertOne({
+  await db.collection('comments').insertOne({
     id: commentId,
     confessionId: id,
     sessionId: req.session.id,
     parentId,
     body,
+    mentions,
     createdAt,
     status: 'visible',
   });
+  for (const acc of mentionedAccounts) {
+    await createNotification({
+      userId: acc.id,
+      actorSessionId: req.session.id,
+      type: 'mention',
+      confessionId: id,
+      commentId,
+      snippet: body,
+      dedupeKey: `mention:${commentId}:${acc.id}`,
+    });
+  }
   if (parentId && parentAuthorId) {
     await createNotification({
       userId: parentAuthorId,
@@ -1489,6 +1599,7 @@ app.delete('/api/admin/daily-questions/:id', adminAuth, wrap(async (req) => {
   return { ok: true };
 }));
 app.put('/api/comments/:id/like', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   const id = pid(req);
   const db = getDb();
   const comment = await db.collection('comments').findOne({ id, status: 'visible' }, { projection: { id: 1, sessionId: 1, confessionId: 1, body: 1 } });
@@ -1859,6 +1970,7 @@ function notificationMessage(n) {
   if (n.type === 'comment') return 'Someone left a comment on your story.';
   if (n.type === 'reply') return 'Someone replied to your comment.';
   if (n.type === 'comment_like') return 'Someone appreciated your comment.';
+  if (n.type === 'mention') return 'Someone mentioned you in a comment.';
   return 'Someone interacted with your story.';
 }
 
@@ -1978,6 +2090,7 @@ app.put('/api/me/notification-prefs', auth, wrap(async (req) => {
 }));
 
 app.post('/api/reports', auth, wrap(async (req) => {
+  requireNotBlocked(req);
   limit('report:' + req.session.id, 10, 15 * 60e3);
   const { targetType, targetId, reason } = req.body || {};
   if (!['confession', 'comment'].includes(targetType)) bad('Unknown report target.');
@@ -1999,72 +2112,63 @@ app.post('/api/reports', auth, wrap(async (req) => {
   return { ok: true };
 }));
 
-app.get('/api/admin/daily-questions', adminAuth, wrap(async () => {
-  const db = getDb();
-  const rows = await db.collection('daily_questions').find({}).sort({ scheduledDate: -1, id: -1 }).toArray();
-  const counts = await db.collection('confessions').aggregate([
-    { $match: { dailyQuestionId: { $ne: null }, status: 'visible' } },
-    { $group: { _id: '$dailyQuestionId', count: { $sum: 1 } } },
-  ]).toArray();
-  const countMap = Object.fromEntries(counts.map((c) => [c._id, c.count]));
-  return {
-    items: rows.map((r) => ({
-      id: r.id,
-      question: r.question,
-      description: r.description || '',
-      scheduledDate: r.scheduledDate,
-      active: Boolean(r.active),
-      responseCount: countMap[r.id] || 0,
-      createdAt: r.createdAt,
-    })),
+app.post('/api/feedback', auth, wrap(async (req) => {
+  requireNotBlocked(req);
+  limit('feedback:' + req.session.id, 5, 3600e3);
+  const body = req.body || {};
+  const cleanOpt = (v, max, label) => (typeof v === 'string' && v.trim() ? cleanText(v, 1, max, label) : '');
+  const liked = cleanOpt(body.liked, 1000, 'What you liked');
+  const improvements = cleanOpt(body.improvements, 1000, 'Suggested improvements');
+  const featureRequests = cleanOpt(body.featureRequests, 1000, 'Feature requests');
+  const bugs = cleanOpt(body.bugs, 1000, 'Problems or bugs');
+  const experience = ['great', 'good', 'okay', 'poor'].includes(body.experience) ? body.experience : '';
+  if (!liked && !improvements && !featureRequests && !bugs && !experience) {
+    bad('Please share at least one piece of feedback before submitting.');
+  }
+  const id = await nextId('feedback');
+  const doc = {
+    id,
+    userId: req.session.id,
+    liked,
+    improvements,
+    featureRequests,
+    bugs,
+    experience,
+    status: 'new',
+    createdAt: now(),
   };
+  await getDb().collection('feedback').insertOne(doc);
+  return { ok: true, id };
 }));
 
-app.post('/api/admin/daily-questions', adminAuth, wrap(async (req) => {
-  const body = req.body || {};
-  const question = cleanText(body.question, 5, 200, 'Question');
-  const description = typeof body.description === 'string' && body.description.trim()
-    ? cleanText(body.description, 1, 220, 'Description')
-    : '';
-  const scheduledDate = cleanDate(body.scheduledDate || todayIso());
-  const active = body.active !== false;
-  const db = getDb();
-  if (active) {
-    await db.collection('daily_questions').updateMany({ scheduledDate, active: true }, { $set: { active: false, updatedAt: now() } });
-  }
-  const id = await nextId('daily_questions');
-  const doc = { id, question, description, scheduledDate, active, createdAt: now(), updatedAt: now() };
-  await db.collection('daily_questions').insertOne(doc);
-  return { question: { ...doc, responseCount: 0 } };
+app.get('/api/users/mention-search', auth, wrap(async (req) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 30) : '';
+  if (!q) return { items: [] };
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rows = await getDb().collection('accounts').find(
+    { usernameKey: { $ne: ADMIN_USERNAME, $regex: `^${escaped.toLowerCase()}` } },
+    { projection: { _id: 0, username: 1 } },
+  ).limit(6).toArray();
+  return { items: rows };
 }));
 
-app.put('/api/admin/daily-questions/:id', adminAuth, wrap(async (req) => {
-  const id = pid(req);
+app.get('/api/users/:username/profile', auth, wrap(async (req) => {
+  const raw = String(req.params.username || '').trim().toLowerCase();
+  if (!raw) bad('User not found.', 404);
   const db = getDb();
-  const existing = await db.collection('daily_questions').findOne({ id });
-  if (!existing) bad('Daily question not found.', 404);
-  const body = req.body || {};
-  const question = body.question !== undefined ? cleanText(body.question, 5, 200, 'Question') : existing.question;
-  const description = body.description !== undefined
-    ? (typeof body.description === 'string' && body.description.trim() ? cleanText(body.description, 1, 220, 'Description') : '')
-    : (existing.description || '');
-  const scheduledDate = body.scheduledDate !== undefined ? cleanDate(body.scheduledDate) : existing.scheduledDate;
-  const active = body.active !== undefined ? Boolean(body.active) : Boolean(existing.active);
-  if (active) {
-    await db.collection('daily_questions').updateMany({ scheduledDate, active: true, id: { $ne: id } }, { $set: { active: false, updatedAt: now() } });
-  }
-  await db.collection('daily_questions').updateOne({ id }, { $set: { question, description, scheduledDate, active, updatedAt: now() } });
-  const updated = await db.collection('daily_questions').findOne({ id });
-  const responseCount = await db.collection('confessions').countDocuments({ dailyQuestionId: id, status: 'visible' });
-  return { question: { ...updated, responseCount } };
-}));
-
-app.delete('/api/admin/daily-questions/:id', adminAuth, wrap(async (req) => {
-  const id = pid(req);
-  const db = getDb();
-  const res = await db.collection('daily_questions').deleteOne({ id });
-  if (!res.deletedCount) bad('Daily question not found.', 404);
-  return { ok: true };
+  const account = await db.collection('accounts').findOne({ usernameKey: raw }, { projection: { _id: 0, id: 1, username: 1, createdAt: 1, blocked: 1 } });
+  if (!account || account.username === ADMIN_USERNAME) bad('User not found.', 404);
+  const stories = await list(req.session.id, { sessionId: account.id, page: req.query.page, sort: 'newest' });
+  const totalConfessions = await db.collection('confessions').countDocuments({ sessionId: account.id, status: 'visible' });
+  return {
+    profile: {
+      username: account.username,
+      createdAt: account.createdAt,
+      totalConfessions,
+      suspended: Boolean(account.blocked),
+    },
+    ...stories,
+  };
 }));
 
 app.get('/api/admin/reports', adminAuth, wrap(async () => {
@@ -2081,11 +2185,38 @@ app.get('/api/admin/reports', adminAuth, wrap(async () => {
     const collection = targetType === 'confession' ? 'confessions' : 'comments';
     const contentRow = await db.collection(collection).findOne({ id: targetId, status: 'visible' });
     let content = null;
+    let reportedUser = null;
+    let context = null;
     if (contentRow) {
-      const author = await db.collection('sessions').findOne({ id: contentRow.sessionId }, { projection: { displayName: 1 } });
+      const [author, account, userConfessions, userReports] = await Promise.all([
+        db.collection('sessions').findOne({ id: contentRow.sessionId }, { projection: { displayName: 1 } }),
+        db.collection('accounts').findOne({ id: contentRow.sessionId }, { projection: { _id: 0, id: 1, username: 1, createdAt: 1, lastActiveAt: 1, blocked: 1, blockedReason: 1, country: 1 } }),
+        db.collection('confessions').countDocuments({ sessionId: contentRow.sessionId, status: 'visible' }),
+        db.collection('reports').countDocuments({ targetId: contentRow.id }),
+      ]);
+      reportedUser = account ? {
+        id: account.id,
+        username: account.username,
+        displayName: (author && author.displayName) || account.username,
+        createdAt: account.createdAt,
+        lastActiveAt: account.lastActiveAt || account.createdAt,
+        blocked: Boolean(account.blocked),
+        blockedReason: account.blockedReason || '',
+        country: account.country || 'Unknown',
+        totalConfessions: userConfessions,
+        totalReports: userReports,
+      } : null;
+      const confessionId = targetType === 'confession' ? contentRow.id : contentRow.confessionId;
+      let parentConfession = targetType === 'confession' ? contentRow : await db.collection('confessions').findOne({ id: confessionId }, { projection: { body: 1, category: 1, customCategory: 1 } });
+      context = {
+        confessionId,
+        directUrl: `/#/confession/${confessionId}`,
+        parentSnippet: parentConfession ? ([...parentConfession.body].slice(0, 160).join('') + ([...parentConfession.body].length > 160 ? '…' : '')) : '',
+        category: parentConfession ? (parentConfession.customCategory || parentConfession.category) : '',
+      };
       content = targetType === 'confession'
-        ? { body: contentRow.body, category: contentRow.category, author: author && author.displayName }
-        : { body: contentRow.body, confession_id: contentRow.confessionId, author: author && author.displayName };
+        ? { body: contentRow.body, category: contentRow.customCategory || contentRow.category, author: author && author.displayName, createdAt: contentRow.createdAt }
+        : { body: contentRow.body, confession_id: contentRow.confessionId, author: author && author.displayName, createdAt: contentRow.createdAt };
     }
     if (!content) {
       await db.collection('reports').updateMany(
@@ -2095,23 +2226,31 @@ app.get('/api/admin/reports', adminAuth, wrap(async () => {
       continue;
     }
     const reportRows = await db.collection('reports')
-      .find({ targetType, targetId, status: 'open' }, { projection: { _id: 0, reason: 1, details: 1, createdAt: 1 } })
+      .find({ targetType, targetId, status: 'open' }, { projection: { _id: 0, reporterId: 1, reason: 1, details: 1, createdAt: 1 } })
       .sort({ createdAt: 1 })
       .toArray();
+    const reporterIds = [...new Set(reportRows.map((r) => r.reporterId))];
+    const reporterAccounts = reporterIds.length
+      ? await db.collection('accounts').find({ id: { $in: reporterIds } }, { projection: { _id: 0, id: 1, username: 1 } }).toArray()
+      : [];
+    const reporterMap = Object.fromEntries(reporterAccounts.map((a) => [a.id, a.username]));
     const reports = reportRows.map((report) => ({
+      reporterId: report.reporterId,
+      reporterUsername: reporterMap[report.reporterId] || `user_${report.reporterId}`,
       reason: report.reason,
       details: report.details,
       created_at: report.createdAt,
     }));
-    items.push({ targetType, targetId, count: group.n, content, reports });
+    items.push({ targetType, targetId, count: group.n, content, reportedUser, context, reports });
   }
-  const [confessions, comments, accounts, byCategory, byReason, byStatus] = await Promise.all([
+  const [confessions, comments, accounts, newFeedback, byCategory, byReason, byStatus] = await Promise.all([
     db.collection('confessions').countDocuments({ status: 'visible' }),
     db.collection('comments').countDocuments({ status: 'visible' }),
-    db.collection('accounts').countDocuments({}),
+    db.collection('accounts').countDocuments({ usernameKey: { $ne: ADMIN_USERNAME } }),
+    db.collection('feedback').countDocuments({ status: 'new' }),
     db.collection('confessions').aggregate([
       { $match: { status: 'visible' } },
-      { $group: { _id: '$category', count: { $sum: 1 } } },
+      { $group: { _id: { $ifNull: ['$customCategory', '$category'] }, count: { $sum: 1 } } },
       { $sort: { count: -1 } },
     ]).toArray(),
     db.collection('reports').aggregate([
@@ -2124,13 +2263,165 @@ app.get('/api/admin/reports', adminAuth, wrap(async () => {
   ]);
   return {
     items,
-    stats: { confessions, comments, accounts, openReports: items.length },
+    stats: { confessions, comments, accounts, openReports: items.length, newFeedback },
     analytics: {
       byCategory: byCategory.map((r) => ({ category: r._id, count: r.count })),
       byReason: byReason.map((r) => ({ reason: r._id, count: r.count })),
       byStatus: Object.fromEntries(byStatus.map((r) => [r._id, r.count])),
     },
   };
+}));
+
+app.get('/api/admin/users', adminAuth, wrap(async (req) => {
+  const db = getDb();
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const status = req.query.status === 'blocked' ? 'blocked' : req.query.status === 'active' ? 'active' : 'all';
+  const country = typeof req.query.country === 'string' ? req.query.country.trim() : '';
+  const page = pageNumber(req.query.page);
+  const match = { usernameKey: { $ne: ADMIN_USERNAME } };
+  if (q) match.username = { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+  if (status === 'blocked') match.blocked = true;
+  if (status === 'active') match.blocked = { $ne: true };
+  if (country && country !== 'all') match.country = country;
+  const [rows, countries] = await Promise.all([
+    db.collection('accounts').find(match, {
+      projection: { _id: 0, id: 1, username: 1, createdAt: 1, lastActiveAt: 1, blocked: 1, blockedReason: 1, country: 1, countryCode: 1 },
+    }).sort({ createdAt: -1, id: -1 }).skip((page - 1) * 20).limit(21).toArray(),
+    db.collection('accounts').distinct('country', { usernameKey: { $ne: ADMIN_USERNAME } }),
+  ]);
+  const ids = rows.slice(0, 20).map((u) => u.id);
+  const [confCounts, commCounts, reactCounts] = ids.length ? await Promise.all([
+    db.collection('confessions').aggregate([{ $match: { sessionId: { $in: ids }, status: 'visible' } }, { $group: { _id: '$sessionId', n: { $sum: 1 } } }]).toArray(),
+    db.collection('comments').aggregate([{ $match: { sessionId: { $in: ids }, status: 'visible' } }, { $group: { _id: '$sessionId', n: { $sum: 1 } } }]).toArray(),
+    db.collection('reactions').aggregate([{ $match: { sessionId: { $in: ids } } }, { $group: { _id: '$sessionId', n: { $sum: 1 } } }]).toArray(),
+  ]) : [[], [], []];
+  const cmap = Object.fromEntries(confCounts.map((x) => [x._id, x.n]));
+  const mmap = Object.fromEntries(commCounts.map((x) => [x._id, x.n]));
+  const rmap = Object.fromEntries(reactCounts.map((x) => [x._id, x.n]));
+  return {
+    items: rows.slice(0, 20).map((u) => ({
+      ...u,
+      blocked: Boolean(u.blocked),
+      lastActiveAt: u.lastActiveAt || u.createdAt,
+      country: u.country || 'Unknown',
+      confessions: cmap[u.id] || 0,
+      comments: mmap[u.id] || 0,
+      likes: rmap[u.id] || 0,
+    })),
+    countries: countries.filter(Boolean).sort(),
+    hasMore: rows.length > 20,
+  };
+}));
+
+app.get('/api/admin/users/:id/activity', adminAuth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  const account = await db.collection('accounts').findOne({ id }, {
+    projection: { _id: 0, id: 1, username: 1, createdAt: 1, lastActiveAt: 1, blocked: 1, blockedAt: 1, blockedReason: 1, country: 1, countryCode: 1, locationApprox: 1 },
+  });
+  if (!account) bad('User not found.', 404);
+  const [confessions, comments, reactions, userConfIds, userCommIds, reportsSubmitted] = await Promise.all([
+    db.collection('confessions').find({ sessionId: id }, { projection: { _id: 0, id: 1, category: 1, customCategory: 1, body: 1, status: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(30).toArray(),
+    db.collection('comments').find({ sessionId: id }, { projection: { _id: 0, id: 1, confessionId: 1, body: 1, status: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(30).toArray(),
+    db.collection('reactions').aggregate([
+      { $match: { sessionId: id } },
+      { $sort: { createdAt: -1 } },
+      { $limit: 30 },
+      { $lookup: { from: 'confessions', localField: 'confessionId', foreignField: 'id', as: 'c' } },
+      { $unwind: { path: '$c', preserveNullAndEmptyArrays: true } },
+      { $project: { _id: 0, confessionId: 1, type: 1, createdAt: 1, body: '$c.body' } },
+    ]).toArray(),
+    db.collection('confessions').find({ sessionId: id }, { projection: { _id: 0, id: 1 } }).toArray(),
+    db.collection('comments').find({ sessionId: id }, { projection: { _id: 0, id: 1 } }).toArray(),
+    db.collection('reports').find({ reporterId: id }, { projection: { _id: 0, targetType: 1, targetId: 1, reason: 1, status: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(20).toArray(),
+  ]);
+  const cIds = userConfIds.map((x) => x.id);
+  const mIds = userCommIds.map((x) => x.id);
+  const reportsAgainst = (cIds.length || mIds.length) ? await db.collection('reports').find({
+    $or: [
+      ...(cIds.length ? [{ targetType: 'confession', targetId: { $in: cIds } }] : []),
+      ...(mIds.length ? [{ targetType: 'comment', targetId: { $in: mIds } }] : []),
+    ],
+  }, { projection: { _id: 0, targetType: 1, targetId: 1, reason: 1, details: 1, status: 1, createdAt: 1, reporterId: 1 } }).sort({ createdAt: -1 }).limit(30).toArray() : [];
+
+  return {
+    user: {
+      ...account,
+      blocked: Boolean(account.blocked),
+      lastActiveAt: account.lastActiveAt || account.createdAt,
+      country: account.country || 'Unknown',
+      locationApprox: account.locationApprox !== false,
+    },
+    confessions,
+    comments,
+    likes: reactions,
+    reportsAgainst,
+    reportsSubmitted,
+  };
+}));
+
+app.post('/api/admin/users/:id/block', adminAuth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  const account = await db.collection('accounts').findOne({ id });
+  if (!account || account.usernameKey === ADMIN_USERNAME) bad('User not found.', 404);
+  const reason = typeof (req.body && req.body.reason) === 'string' ? req.body.reason.trim().slice(0, 200) : 'Violation of community guidelines';
+  await db.collection('accounts').updateOne({ id }, { $set: { blocked: true, blockedAt: now(), blockedReason: reason || 'Violation of community guidelines' } });
+  return { ok: true };
+}));
+
+app.post('/api/admin/users/:id/unblock', adminAuth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  const account = await db.collection('accounts').findOne({ id });
+  if (!account) bad('User not found.', 404);
+  await db.collection('accounts').updateOne({ id }, { $set: { blocked: false, blockedReason: '' } });
+  return { ok: true };
+}));
+
+app.get('/api/admin/analytics/locations', adminAuth, wrap(async () => {
+  const db = getDb();
+  const rows = await db.collection('accounts').aggregate([
+    { $match: { usernameKey: { $ne: ADMIN_USERNAME } } },
+    { $group: { _id: { country: { $ifNull: ['$country', 'Unknown'] }, code: { $ifNull: ['$countryCode', 'UNK'] } }, count: { $sum: 1 } } },
+    { $sort: { count: -1 } },
+  ]).toArray();
+  const total = rows.reduce((s, r) => s + r.count, 0);
+  return {
+    total,
+    approximate: true,
+    items: rows.map((r) => ({
+      country: r._id.country,
+      code: r._id.code,
+      count: r.count,
+      percent: total > 0 ? Math.round((r.count / total) * 100) : 0,
+    })),
+  };
+}));
+
+app.get('/api/admin/feedback', adminAuth, wrap(async (req) => {
+  const db = getDb();
+  const status = req.query.status === 'new' ? 'new' : req.query.status === 'reviewed' ? 'reviewed' : 'all';
+  const page = pageNumber(req.query.page);
+  const match = status === 'all' ? {} : { status };
+  const rows = await db.collection('feedback').aggregate([
+    { $match: match },
+    { $sort: { createdAt: -1, id: -1 } },
+    { $skip: (page - 1) * 20 },
+    { $limit: 21 },
+    { $lookup: { from: 'accounts', localField: 'userId', foreignField: 'id', as: 'acc' } },
+    { $unwind: { path: '$acc', preserveNullAndEmptyArrays: true } },
+    { $project: { _id: 0, id: 1, liked: 1, improvements: 1, featureRequests: 1, bugs: 1, experience: 1, status: 1, createdAt: 1, username: '$acc.username' } },
+  ]).toArray();
+  return { items: rows.slice(0, 20), hasMore: rows.length > 20 };
+}));
+
+app.patch('/api/admin/feedback/:id', adminAuth, wrap(async (req) => {
+  const id = pid(req);
+  const status = req.body && req.body.status === 'new' ? 'new' : 'reviewed';
+  const res = await getDb().collection('feedback').findOneAndUpdate({ id }, { $set: { status, reviewedAt: now() } }, { returnDocument: 'after' });
+  if (!res) bad('Feedback not found.', 404);
+  return { ok: true, status };
 }));
 
 app.post('/api/admin/resolve', adminAuth, wrap(async (req) => {

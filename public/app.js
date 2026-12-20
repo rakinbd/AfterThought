@@ -9,18 +9,18 @@ const store = {
 };
 const KEY = { legacyToken: 'unsaid.token', legacyName: 'unsaid.name', draft: 'unsaid.draft', skipDq: 'unsaid.skipDq' };
 const st = {
-  name: null, username: null, isAdmin: false, recoveryCode: null, next: null, unread: 0,
+  name: null, username: null, isAdmin: false, blocked: false, blockedReason: '', recoveryCode: null, next: null, unread: 0,
   dailyQuestion: null,
   notifFilter: 'all',
-  feed: { sort: 'liked', category: 'love' },
-  explore: { q: '', category: '', sort: 'liked' },
+  feed: { sort: 'newest', category: 'love' },
+  explore: { q: '', category: '', sort: 'newest' },
   detailSort: 'oldest',
   contactEmail: '',
 };
 let CATS = [];
 let CATMAP = {};
 let navId = 0;
-const REACTIONS = [['love', '❤️', 'Love'], ['support', '🫂', 'Support'], ['feel_you', '🥺', 'Feel you'], ['heartbroken', '💔', 'Heartbroken'], ['haha', '😂', 'Haha']];
+const REACTIONS = [['love', '🫶', 'Love'], ['support', '🫂', 'Support'], ['feel_you', '✨', 'Inspiring'], ['haha', '😂', 'Haha'], ['heartbroken', '😔', 'Sad'], ['really', '🙄', 'Annoyed']];
 const REASONS = [
   ['inappropriate', 'Inappropriate confession'], ['harassment', 'Harassment or bullying'], ['hate', 'Hate speech'],
   ['spam', 'Spam'], ['personal_info', 'Personal information exposed'], ['threat', 'Threatening or harmful content'],
@@ -174,7 +174,11 @@ const seal = (sm = false) => {
   svg.append(ghost, leftEye, rightEye);
   return h('span', { class: 'seal' + (sm ? ' sm' : ''), 'aria-hidden': 'true' }, svg);
 };
-const catPill = (slug) => { const c = CATMAP[slug] || { emoji: '', label: slug }; return h('span', { class: 'pill' }, `${c.emoji} ${c.label}`); };
+const catPill = (slug, customCategory = null) => {
+  if (customCategory) return h('span', { class: 'pill' }, `🏷️ ${customCategory}`);
+  const c = CATMAP[slug] || { emoji: '', label: slug };
+  return h('span', { class: 'pill' }, `${c.emoji} ${c.label}`);
+};
 
 function tabBar(items, get, set, cls = 'tabs') {
   const chip = cls === 'chips';
@@ -342,9 +346,43 @@ function shareStory(c) {
   openModal({ title: 'Share story', content, actions: [{ label: 'Close' }] });
 }
 
-function storyCard(c, { onGone, onUpdate } = {}) {
+function storyCard(c, { onGone, onUpdate, full = false } = {}) {
   const root = h('article', { class: 'card' });
   let revealed = !c.sensitive;
+  let expandedText = full;
+  let commentsOpen = false;
+  let commentsLoaded = false;
+  let commentsSort = 'oldest';
+  const inlineComments = h('section', { class: 'inline-comments', 'aria-label': 'Comments', hidden: true });
+
+  async function loadInlineComments() {
+    if (!commentsLoaded) inlineComments.replaceChildren(h('p', { class: 'muted inline-c-status' }, 'Loading comments…'));
+    try {
+      const cm = await api(`/confessions/${c.id}/comments?sort=${commentsSort}`);
+      commentsLoaded = true;
+      c.comments = cm.items.length;
+      const by = {};
+      cm.items.forEach((x) => { (by[x.parentId || 0] = by[x.parentId || 0] || []).push(x); });
+      const sortBar = cm.items.length > 1 && tabBar([['oldest', 'Oldest'], ['top', 'Most liked']], () => commentsSort, (k) => { commentsSort = k; loadInlineComments(); });
+      inlineComments.replaceChildren(
+        h('div', { class: 'inline-c-head' },
+          h('strong', {}, `Comments (${cm.items.length})`),
+          sortBar,
+          h('a', { class: 'link', href: '#/confession/' + c.id }, 'Open full view')),
+        commentComposer('Write a comment… (use @username to mention)', 'Post', async (body) => {
+          await api(`/confessions/${c.id}/comments`, { method: 'POST', body: { body } });
+          toast('Comment posted.');
+          await loadInlineComments();
+          paint();
+        }),
+        cm.items.length
+          ? h('div', { class: 'inline-c-list' }, (by[0] || []).map((x) => commentEl(x, by[x.id] || [], c, async () => { await loadInlineComments(); paint(); })))
+          : h('p', { class: 'muted inline-c-empty' }, 'No comments yet. Be the first to reply with kindness.'));
+    } catch (e) {
+      inlineComments.replaceChildren(h('p', { class: 'error' }, e.message));
+    }
+  }
+
   async function react(k) {
     try {
       c = c.myReaction === k
@@ -358,7 +396,7 @@ function storyCard(c, { onGone, onUpdate } = {}) {
     try {
       c = await api(`/confessions/${c.id}/bookmark`, { method: c.bookmarked ? 'DELETE' : 'PUT' });
       paint();
-      toast(c.bookmarked ? 'Saved to My Activity.' : 'Removed from Saved.');
+      toast(c.bookmarked ? 'Saved.' : 'Removed from Saved.');
       if (onUpdate) onUpdate(c);
     } catch (e) { fail(e); }
   }
@@ -387,14 +425,18 @@ function storyCard(c, { onGone, onUpdate } = {}) {
       .map(([k, em]) => ({ k, em, count: c.reactions[k] || 0 }))
       .filter((r) => r.count > 0)
       .sort((a, b) => b.count - a.count);
+    const isLong = !full && chars(c.body) > 650;
+    const shownBody = isLong && !expandedText ? [...c.body].slice(0, 650).join('') + '…' : c.body;
     const storyEl = c.sensitive && !revealed
       ? h('div', { class: 'sensitive-box' },
-        h('p', { class: 'story sensitive-blur', 'aria-hidden': 'true' }, c.body),
+        h('p', { class: 'story sensitive-blur', 'aria-hidden': 'true' }, shownBody),
         h('div', { class: 'sensitive-overlay' },
           h('span', { class: 'pill' }, 'Content warning'),
           h('p', {}, 'This confession is marked as sensitive.'),
           h('button', { class: 'btn ghost', type: 'button', onclick: () => { revealed = true; paint(); } }, 'Reveal story')))
-      : h('p', { class: 'story' }, c.body);
+      : h('div', { class: 'story-wrap' },
+        h('p', { class: 'story' }, shownBody),
+        isLong && h('button', { class: 'link read-more-btn', type: 'button', onclick: () => { expandedText = !expandedText; paint(); } }, expandedText ? 'Show less' : 'Read more'));
     const pollEl = c.poll && h('div', { class: 'poll-box', role: 'group', 'aria-label': c.poll.question },
       h('p', { class: 'poll-question' }, c.poll.question),
       h('div', { class: 'poll-options' },
@@ -417,7 +459,7 @@ function storyCard(c, { onGone, onUpdate } = {}) {
       h('header', { class: 'card-head' }, seal(),
         h('div', { class: 'who' }, h('strong', {}, c.author), h('span', { class: 'meta' }, ago(c.createdAt) + (c.editedAt ? ', edited' : ''))),
         c.sensitive && h('span', { class: 'pill sensitive-pill' }, 'Sensitive'),
-        catPill(c.category)),
+        catPill(c.category, c.customCategory)),
       c.dailyQuestion && h('a', { class: 'dq-story-tag', href: '#/questions/' + c.dailyQuestion.id },
         h('span', { class: 'dq-story-label' }, 'Question of the Day'),
         h('span', {}, c.dailyQuestion.question)),
@@ -426,14 +468,33 @@ function storyCard(c, { onGone, onUpdate } = {}) {
       h('div', { class: 'reactions', role: 'group', 'aria-label': 'Reactions' },
         REACTIONS.map(([k, em, label]) => h('button', {
           type: 'button', class: 'react' + (c.myReaction === k ? ' on' : '') + (popKey === k ? ' pop' : ''),
-          'aria-pressed': String(c.myReaction === k), 'aria-label': `${label}, ${c.reactions[k] || 0}`, title: label, onclick: () => react(k),
+          'aria-pressed': String(c.myReaction === k), 'aria-label': `${label}, ${c.reactions[k] || 0}`, 'data-tip': label,
+          ontouchstart: (ev) => {
+            const b = ev.currentTarget;
+            b.classList.add('tip-open');
+            clearTimeout(b._tipTimer);
+            b._tipTimer = setTimeout(() => b.classList.remove('tip-open'), 1300);
+          },
+          onclick: () => react(k),
         }, h('span', { class: 'em' }, em), c.reactions[k] > 0 && h('span', {}, c.reactions[k]))),
         h('span', { class: 'total' },
           topReactions.length > 0 && h('span', { class: 'total-icons', 'aria-hidden': 'true' },
             topReactions.map((r, i) => h('span', { class: 'total-icon', style: `z-index:${topReactions.length - i}` }, r.em))),
           h('span', {}, `${c.total} ${c.total === 1 ? 'reaction' : 'reactions'}`))),
       h('div', { class: 'actions' },
-        h('a', { class: 'act', href: '#/confession/' + c.id }, icon('comment', 18), `${c.comments} ${c.comments === 1 ? 'comment' : 'comments'}`),
+        !full
+          ? h('button', {
+            class: 'act' + (commentsOpen ? ' on' : ''),
+            type: 'button',
+            'aria-expanded': String(commentsOpen),
+            onclick: () => {
+              commentsOpen = !commentsOpen;
+              inlineComments.hidden = !commentsOpen;
+              paint();
+              if (commentsOpen && !commentsLoaded) loadInlineComments();
+            },
+          }, icon('comment', 18), `${c.comments} ${c.comments === 1 ? 'comment' : 'comments'}`)
+          : h('span', { class: 'act' }, icon('comment', 18), `${c.comments} ${c.comments === 1 ? 'comment' : 'comments'}`),
         h('button', { class: 'act' + (c.bookmarked ? ' on' : ''), type: 'button', 'aria-pressed': String(Boolean(c.bookmarked)), onclick: toggleBookmark }, icon('bookmark', 18), c.bookmarked ? 'Saved' : 'Save'),
         h('button', { class: 'act', type: 'button', onclick: () => shareStory(c) }, icon('share', 18), 'Share'),
         c.mine
@@ -441,6 +502,7 @@ function storyCard(c, { onGone, onUpdate } = {}) {
              h('button', { class: 'act', type: 'button', onclick: remove }, icon('trash', 18), 'Delete')]
           : [h('button', { class: 'act end', type: 'button', onclick: muteAuthor }, 'Mute'),
              h('button', { class: 'act', type: 'button', onclick: () => reportDialog('confession', c.id) }, icon('flag', 18), 'Report')]),
+      !full && inlineComments,
     );
   }
   paint();
@@ -451,42 +513,66 @@ function storyList(fetchPage, empty, renderItem) {
   const items = h('div', { class: 'list', 'aria-busy': 'false' });
   const status = h('div', { class: 'list-status', role: 'status', 'aria-live': 'polite' });
   const moreBtn = h('button', { class: 'btn ghost', type: 'button', hidden: true, onclick: () => load(false) }, 'Show more');
-  const el = h('div', {}, items, status, h('div', { class: 'more' }, moreBtn));
-  let page = 1; let ticket = 0;
+  const sentinel = h('div', { class: 'scroll-sentinel', 'aria-hidden': 'true' });
+  const el = h('div', {}, items, status, h('div', { class: 'more' }, moreBtn), sentinel);
+  let page = 1; let ticket = 0; let hasMore = false; let loading = false;
+  const seenIds = new Set();
   const draw = renderItem ? (c) => renderItem(c, check) : ((c) => storyCard(c, { onGone: check }));
   function check() { if (!items.children.length) status.replaceChildren(empty); }
   function loadingCards() {
     const line = (size) => h('span', { class: 'skeleton-line ' + size });
     return h('div', { class: 'skeleton-list', 'aria-hidden': 'true' },
-      Array.from({ length: 3 }, () => h('div', { class: 'card skeleton-card' },
+      Array.from({ length: 2 }, () => h('div', { class: 'card skeleton-card' },
         h('div', { class: 'skeleton-head' }, h('span', { class: 'skeleton-avatar' }),
           h('div', { class: 'skeleton-lines' }, line('short'), line('medium'))),
         line('long'), line('long'), line('medium'))));
   }
   async function load(reset) {
-    if (reset) { page = 1; items.replaceChildren(); }
+    if (loading && !reset) return;
+    if (reset) { page = 1; hasMore = false; seenIds.clear(); items.replaceChildren(); }
+    loading = true;
     const mine = ++ticket;
     moreBtn.hidden = true;
     items.setAttribute('aria-busy', 'true');
     status.setAttribute('aria-label', 'Loading stories');
-    status.replaceChildren(loadingCards());
+    status.replaceChildren(reset ? loadingCards() : h('p', { class: 'muted' }, 'Loading more stories…'));
     try {
       const r = await fetchPage(page);
       if (mine !== ticket) return;
+      loading = false;
       items.setAttribute('aria-busy', 'false');
       status.removeAttribute('aria-label');
       status.replaceChildren();
-      r.items.forEach((c) => items.append(draw(c)));
+      r.items.forEach((c) => {
+        if (seenIds.has(c.id)) return;
+        seenIds.add(c.id);
+        items.append(draw(c));
+      });
       page++;
-      moreBtn.hidden = !r.hasMore;
+      hasMore = Boolean(r.hasMore);
+      moreBtn.hidden = !hasMore;
+      if (!hasMore && items.children.length > 0) {
+        status.replaceChildren(h('p', { class: 'muted end-of-feed' }, 'You\'ve reached the end.'));
+      }
       check();
     } catch (e) {
       if (mine !== ticket) return;
+      loading = false;
       items.setAttribute('aria-busy', 'false');
       status.removeAttribute('aria-label');
-      status.replaceChildren(h('p', {}, e.silent ? '' : e.message));
+      status.replaceChildren(
+        h('p', { class: 'error' }, e.silent ? '' : e.message),
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => load(false) }, 'Retry'));
       fail(e);
     }
+  }
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting) && hasMore && !loading && el.isConnected) {
+        load(false);
+      }
+    }, { rootMargin: '280px' });
+    observer.observe(sentinel);
   }
   return { el, reload: () => load(true) };
 }
@@ -503,12 +589,9 @@ function siteFooter() {
         h('a', { href: '#/about' }, 'About'), h('a', { href: '#/guidelines' }, 'Community Guidelines'),
         h('a', { href: '#/privacy' }, 'Privacy Policy'), h('a', { href: '#/contact' }, 'Contact')),
       h('p', { class: 'foot-copy' }, `© ${new Date().getFullYear()} Afterthought. All rights reserved.`)),
-    h('div', { class: 'dev-credit' },
-      h('img', { class: 'dev-avatar', src: '/developer.jpg', alt: 'Rakin Afsar', width: '56', height: '56', loading: 'lazy' }),
-      h('div', { class: 'dev-info' },
-        h('span', { class: 'dev-label' }, 'Developed by'),
-        h('strong', { class: 'dev-name' }, 'Rakin Afsar'),
-        h('a', { class: 'dev-email', href: 'mailto:rakin258@gmail.com' }, 'rakin258@gmail.com'))));
+    h('div', { class: 'dev-credit-minimal' },
+      h('span', { class: 'dev-label' }, 'Contact with us'),
+      h('a', { class: 'dev-email', href: 'mailto:rakin258@gmail.com' }, 'rakin258@gmail.com')));
 }
 
 function publicShell(content, active = '') {
@@ -529,6 +612,14 @@ function publicShell(content, active = '') {
     siteFooter()));
 }
 
+async function doLogout(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api('/auth/logout', { method: 'POST' });
+    endSession(); st.activity = null; toast('You are logged out.'); location.hash = '#/';
+  } catch (ex) { fail(ex); if (btn) btn.disabled = false; }
+}
+
 function updateUnreadBadges(count) {
   st.unread = count;
   document.querySelectorAll('[data-unread-badge]').forEach((el) => {
@@ -547,14 +638,32 @@ function refreshUnreadCount() {
   return api('/notifications/unread-count').then((n) => updateUnreadBadges(n.unread || 0)).catch(() => {});
 }
 
+function communityStatsBar() {
+  const usersEl = h('strong', {}, '—');
+  const confsEl = h('strong', {}, '—');
+  const bar = h('div', { class: 'community-stats-bar', 'aria-live': 'polite' },
+    h('span', { class: 'community-stat-item' }, usersEl, ' Total Users'),
+    h('span', { class: 'community-stat-sep', 'aria-hidden': 'true' }),
+    h('span', { class: 'community-stat-item' }, confsEl, ' Total Confessions'));
+  const my = navId;
+  api('/community-stats').then((s) => {
+    if (my !== navId) return;
+    const fmt = (n) => new Intl.NumberFormat().format(n || 0);
+    usersEl.textContent = fmt(s.users);
+    confsEl.textContent = fmt(s.confessions);
+  }).catch(() => {});
+  return bar;
+}
+
 const NAV = [
   ['home', '#/feed', 'Home', 'home'],
   ['explore', '#/explore', 'Explore', 'compass'],
   ['notifications', '#/notifications', 'Notifications', 'bell'],
-  ['activity', '#/activity', 'My Activity', 'clock'],
+  ['feedback', '#/feedback', 'Feedback', 'comment'],
   ['settings', '#/settings', 'Settings', 'settings'],
 ];
 function shell(active, content) {
+  const sideLogout = h('button', { class: 'btn quiet side-logout', type: 'button', onclick: () => doLogout(sideLogout) }, 'Sign out');
   const side = h('aside', { class: 'side' }, logo(),
     h('a', { class: 'btn primary lg', href: '#/create' }, icon('plus', 20), 'Create Confession'),
     h('nav', { 'aria-label': 'Main' },
@@ -563,17 +672,28 @@ function shell(active, content) {
         h('span', { class: 'grow' }, label),
         k === 'notifications' && h('span', { class: 'nav-badge', 'data-unread-badge': '1', hidden: st.unread <= 0 }, st.unread > 99 ? '99+' : st.unread))),
       st.isAdmin && h('a', { href: '/admin' }, icon('shield'), 'Admin Dashboard')),
-    h('div', { class: 'who-am-i' }, seal(), h('div', { style: 'min-width:0' }, 'Writing as', h('strong', {}, st.name))));
+    h('div', { class: 'side-account' },
+      h('div', { class: 'who-am-i' }, seal(), h('div', { style: 'min-width:0' }, 'Writing as', h('strong', {}, st.name))),
+      sideLogout));
   const bn = (k, href, label, ic) => h('a', { href, class: active === k ? 'on' : '' }, icon(ic, 22), label);
   const topBell = h('a', { class: 'topbar-bell', href: '#/notifications', 'aria-label': 'Notifications' },
     icon('bell', 22),
     h('span', { class: 'nav-dot', 'data-unread-dot': '1', hidden: st.unread <= 0, 'aria-hidden': 'true' }));
+  const topLogout = h('button', { class: 'btn ghost topbar-logout', type: 'button', onclick: () => doLogout(topLogout) }, 'Sign out');
   const bottom = h('nav', { class: 'bottom', 'aria-label': 'Main' },
     bn('home', '#/feed', 'Home', 'home'), bn('explore', '#/explore', 'Explore', 'compass'),
     h('a', { href: '#/create', class: 'create', 'aria-label': 'Create Confession' }, h('span', { class: 'dot' }, icon('plus', 26)), 'Write'),
-    bn('activity', '#/activity', 'Activity', 'clock'), bn('settings', '#/settings', 'Settings', 'settings'));
+    bn('feedback', '#/feedback', 'Feedback', 'comment'), bn('settings', '#/settings', 'Settings', 'settings'));
+  const suspendedBanner = st.blocked && h('div', { class: 'notice suspended-banner', role: 'alert' },
+    h('strong', {}, 'Account suspended'),
+    h('p', {}, st.blockedReason ? `Reason: ${st.blockedReason}. Posting and commenting are disabled.` : 'Your account has been suspended from posting and commenting.'));
   app.replaceChildren(h('div', { class: 'shell' }, side,
-    h('main', { class: 'content', id: 'main' }, h('div', { class: 'topbar' }, logo(), topBell), content, siteFooter()), bottom));
+    h('main', { class: 'content', id: 'main' },
+      h('div', { class: 'topbar' }, logo(), h('div', { class: 'topbar-actions' }, topBell, topLogout)),
+      suspendedBanner,
+      content,
+      siteFooter()),
+    bottom));
 }
 
 /* ---------- Public views ---------- */
@@ -585,21 +705,18 @@ const CAT_BLURB = {
 
 function viewLanding() {
   document.title = 'Afterthought: anonymous confessions and stories';
-  const art = h('div', { class: 'hero-art' },
-    h('img', {
-      src: '/afterthought-neon-confession.gif',
-      alt: 'A person writing anonymously at a laptop in a cozy neon-lit room',
-      width: 506,
-      height: 336,
-      fetchpriority: 'high',
-    }));
   publicShell(h('div', {},
-    h('section', { class: 'hero' },
-      h('div', {},
-        h('h1', {}, 'Some stories are better told anonymously.'),
-        h('p', {}, 'Write the thing you\'ve never said out loud. Read what others couldn\'t say either. Create an anonymous username and keep your stories with a password.'),
-        h('div', { class: 'row' }, h('a', { class: 'btn primary lg', href: '#/register' }, 'Get Started'), h('a', { class: 'btn ghost lg', href: '#/login' }, 'Log in'), h('a', { class: 'btn quiet lg', href: '#/feed' }, 'Explore Stories'))),
-      art),
+    h('section', { class: 'hero hero-banner' },
+      h('div', { class: 'hero-banner-bg', 'aria-hidden': 'true' }),
+      h('div', { class: 'hero-copy' },
+        h('p', { class: 'hero-eyebrow' }, h('span', {}, 'A Home For Untold Stories.')),
+        h('h1', {}, 'Some stories are ', h('em', { class: 'hero-accent' }, 'better told'), ' anonymously.'),
+        h('p', { class: 'hero-lead' }, 'Write the thing you\'ve never said out loud. Read what others couldn\'t say either. Create an anonymous username and keep your stories with a password.'),
+        h('div', { class: 'row hero-actions' },
+          h('a', { class: 'btn primary lg', href: '#/register' }, 'Get Started ', h('span', { 'aria-hidden': 'true' }, '→')),
+          h('a', { class: 'btn ghost lg', href: '#/login' }, 'Log In'),
+          h('span', { class: 'hero-divider', 'aria-hidden': 'true' }),
+          h('a', { class: 'btn quiet lg hero-explore-link', href: '#/feed' }, 'Explore Stories ', h('span', { 'aria-hidden': 'true' }, '→'))))),
     h('section', { class: 'section', id: 'how' }, h('h2', {}, 'How it works'),
       h('p', { class: 'lead' }, 'Create an anonymous account, then share and revisit your stories.'),
       h('div', { class: 'steps' },
@@ -739,12 +856,10 @@ function viewForgot() {
 function viewRecoveryCode() {
   if (!st.recoveryCode) { location.hash = st.username ? '#/feed' : '#/login'; return; }
   const code = st.recoveryCode;
-  const saved = h('input', { type: 'checkbox', id: 'recovery-saved' });
-  const continueButton = h('button', { class: 'btn primary lg', type: 'button', disabled: true, onclick: () => {
+  const continueButton = h('button', { class: 'btn primary lg', type: 'button', onclick: () => {
     st.recoveryCode = null;
     const next = st.next || '#/feed'; st.next = null; location.hash = next;
   } }, 'Continue to Afterthought.');
-  saved.addEventListener('change', () => { continueButton.disabled = !saved.checked; });
   const form = h('div', { class: 'auth-form' },
     h('div', { class: 'notice' }, h('strong', {}, 'Save this code now'), h('p', {}, 'It is shown only once. Anyone with it can reset your password. Store it somewhere private and do not share it.')),
     h('code', { class: 'recovery-code' }, code),
@@ -757,7 +872,6 @@ function viewRecoveryCode() {
         const link = h('a', { href: url, download: 'confess-recovery-code.txt' });
         link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       } }, 'Download code')),
-    h('label', { class: 'saved-check' }, saved, ' I have saved my recovery code somewhere safe.'),
     continueButton);
   authCard('Your recovery code', 'This private code is the only way to reset your password if you forget it.',
     form, h('p', { class: 'auth-switch' }, 'Keep it private. Afterthought will never ask you to share it.'));
@@ -1017,8 +1131,9 @@ function viewFeed() {
   }, emptyState('No stories here yet', 'Be the first to share one.', ['Create Confession', '#/create']));
   const chips = tabBar(CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`]), () => f.category, (k) => { f.category = k; list.reload(); }, 'chips');
   chips.hidden = f.sort !== 'category';
-  const tabs = tabBar([['liked', 'Most liked'], ['category', 'By category'], ['newest', 'Newest']], () => f.sort, (k) => { f.sort = k; chips.hidden = k !== 'category'; list.reload(); });
+  const tabs = tabBar([['newest', 'Newest'], ['liked', 'Most liked'], ['category', 'By category']], () => f.sort, (k) => { f.sort = k; chips.hidden = k !== 'category'; list.reload(); });
   shell('home', h('div', { class: 'col' }, h('h1', { class: 'page-title' }, 'Stories'),
+    communityStatsBar(),
     dqSlot,
     h('a', { class: 'composer', href: '#/create', onclick: () => { st.dailyQuestion = null; } }, seal(), 'Write something you\'ve never told anyone...'),
     tabs, chips, list.el));
@@ -1158,7 +1273,7 @@ function viewNotifications() {
     if (n.type === 'reply') return '↩️';
     return '💬';
   };
-  const REACTION_EMOJI_UI = { love: '❤️', support: '🫂', feel_you: '🥺', heartbroken: '💔', haha: '😂' };
+  const REACTION_EMOJI_UI = { love: '🫶', support: '🫂', feel_you: '✨', haha: '😂', heartbroken: '😔', really: '🙄' };
   async function load(reset) {
     if (reset) { page = 1; listEl.replaceChildren(); }
     statusEl.textContent = 'Loading notifications…';
@@ -1215,6 +1330,7 @@ function viewNotifications() {
 }
 
 function viewExplore() {
+  document.title = 'Explore — Afterthought';
   const e = st.explore;
   const list = storyList((p) => {
     const q = new URLSearchParams({ page: p, sort: e.sort });
@@ -1225,68 +1341,22 @@ function viewExplore() {
   const input = h('input', { class: 'input', type: 'search', maxlength: 80, placeholder: 'Search confessions, keywords...', value: e.q, 'aria-label': 'Search confessions' });
   let t;
   input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { e.q = input.value.trim(); list.reload(); }, 300); });
-  let topicList;
-  const syncTopicSelection = () => {
-    topicList?.querySelectorAll('.explore-topic').forEach((button, index) => {
-      const selected = CATS[index].slug === e.category;
-      button.classList.toggle('on', selected);
-      button.setAttribute('aria-pressed', String(selected));
-    });
-  };
   const chips = tabBar([['', 'All'], ...CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`])], () => e.category, (k) => {
     e.category = k;
-    syncTopicSelection();
     list.reload();
   }, 'chips');
-  const tabs = tabBar([['liked', 'Most liked'], ['newest', 'Newest']], () => e.sort, (k) => { e.sort = k; list.reload(); });
-  topicList = h('div', { class: 'explore-topics' }, CATS.map((c) => h('button', {
-    class: 'explore-topic', type: 'button', 'aria-pressed': 'false',
-    onclick: () => {
-      const index = CATS.findIndex((category) => category.slug === c.slug) + 1;
-      chips.querySelectorAll('button')[index].click();
-    },
-  }, h('span', { class: 'explore-topic-emoji', 'aria-hidden': 'true' }, c.emoji),
-  h('span', {}, c.label), h('span', { class: 'explore-topic-arrow', 'aria-hidden': 'true' }, '›'))));
-  const main = h('section', { class: 'explore-main', 'aria-label': 'Explore confessions' },
-    h('header', { class: 'explore-heading' },
-      h('h1', { class: 'explore-title' }, 'Explore ', h('span', {}, 'Confessions'), h('span', { class: 'explore-heart', 'aria-hidden': 'true' }, '♡')),
-      h('p', { class: 'explore-lead' }, 'Discover anonymous thoughts, stories and secrets from people like you.')),
-    h('div', { class: 'search explore-search' }, icon('search', 19), input),
+  const tabs = tabBar([['newest', 'Newest'], ['liked', 'Most liked']], () => e.sort, (k) => { e.sort = k; list.reload(); });
+  shell('explore', h('div', { class: 'col explore-clean' },
+    h('header', { class: 'explore-header-row' },
+      h('div', {},
+        h('h1', { class: 'explore-title' }, 'Explore ', h('span', {}, 'Confessions'), h('span', { class: 'explore-heart', 'aria-hidden': 'true' }, '♡')),
+        h('p', { class: 'explore-lead' }, 'Discover anonymous thoughts, stories and secrets from people like you.')),
+      h('div', { class: 'search explore-search-inline' }, icon('search', 19), input)),
+    communityStatsBar(),
     h('div', { class: 'explore-filters', 'aria-label': 'Filter stories by category' }, chips),
-    h('div', { class: 'explore-sort' }, tabs),
-    h('div', { class: 'explore-results' }, list.el));
-  const my = navId;
-  const userCount = h('strong', {}, '—');
-  const confessionCount = h('strong', {}, '—');
-  const userLabel = h('span', {}, 'Total users');
-  const confessionLabel = h('span', {}, 'Total confessions');
-  const rail = h('aside', { class: 'explore-rail', 'aria-label': 'Explore guide' },
-    h('section', { class: 'explore-panel explore-community' },
-      h('div', { class: 'explore-panel-icon' }, icon('compass', 23)),
-      h('p', { class: 'explore-eyebrow' }, 'A space for everyone'),
-      h('h2', {}, 'Our community'),
-      h('p', { class: 'explore-panel-copy' }, 'Read the thoughts and stories people find hard to say out loud.'),
-      h('div', { class: 'explore-stats', 'aria-live': 'polite' },
-        h('div', { class: 'explore-stat' }, userCount, userLabel),
-        h('div', { class: 'explore-stat' }, confessionCount, confessionLabel))),
-    h('section', { class: 'explore-panel explore-topic-panel' },
-      h('h2', {}, 'Explore by feeling'),
-      h('p', { class: 'explore-panel-copy' }, 'Choose a category to find stories that resonate.'),
-      topicList),
-    h('section', { class: 'explore-panel explore-note' },
-      h('span', { class: 'explore-quote-mark', 'aria-hidden': 'true' }, '“'),
-      h('blockquote', {}, 'Some stories are easier to share when you can stay anonymous.'),
-      h('a', { href: '#/privacy' }, 'Your privacy matters ', h('span', { 'aria-hidden': 'true' }, '→'))));
-  shell('explore', h('div', { class: 'explore-layout' }, main, rail));
+    h('div', { class: 'explore-sort-row' }, tabs),
+    h('div', { class: 'explore-results' }, list.el)));
   list.reload();
-  api('/community-stats').then((stats) => {
-    if (my !== navId) return;
-    const fmt = (n) => new Intl.NumberFormat().format(n);
-    userCount.textContent = fmt(stats.users);
-    confessionCount.textContent = fmt(stats.confessions);
-    userLabel.textContent = stats.users === 1 ? 'Total user' : 'Total users';
-    confessionLabel.textContent = stats.confessions === 1 ? 'Total confession' : 'Total confessions';
-  }).catch(() => {});
 }
 
 async function viewCompose(id) {
@@ -1304,14 +1374,21 @@ async function viewCompose(id) {
   if (!id) {
     try { draft = JSON.parse(store.get(KEY.draft) || 'null'); } catch { draft = null; }
   }
-  let cat = c ? c.category : (draft && draft.category) || '';
+  let cat = c ? (c.customCategory ? '__custom__' : c.category) : (draft && draft.category) || '';
+  let customCatValue = c ? (c.customCategory || '') : (draft && draft.customCategory) || '';
   let previewing = false;
+  let sensitive = Boolean(c ? c.sensitive : draft && draft.sensitive);
   const ta = h('textarea', { class: 'input write', placeholder: 'Write something you\'ve never told anyone...', 'aria-label': 'Your confession' });
   ta.value = c ? c.body : (draft && draft.body) || '';
-  const sensitiveCheck = h('input', { type: 'checkbox', id: 'compose-sensitive', checked: Boolean(c ? c.sensitive : draft && draft.sensitive) });
-  const sensitiveToggle = h('label', { class: 'saved-check compose-sensitive', for: 'compose-sensitive' },
-    sensitiveCheck,
-    'Mark as sensitive (blurs story behind a content warning)');
+  const customCatInput = h('input', {
+    class: 'input custom-cat-input',
+    type: 'text',
+    maxlength: 30,
+    placeholder: 'Type a custom category name (e.g. College Life, Career)',
+    'aria-label': 'Custom category name',
+    value: customCatValue,
+    hidden: cat !== '__custom__',
+  });
 
   const pollQuestion = h('input', { class: 'input', type: 'text', maxlength: 120, placeholder: 'Ask a question (e.g. Should I tell them?)', 'aria-label': 'Poll question', value: (!id && draft && draft.pollQuestion) || '' });
   const draftOpts = (!id && draft && Array.isArray(draft.pollOptions)) ? draft.pollOptions : [];
@@ -1330,8 +1407,11 @@ async function viewCompose(id) {
     onclick: () => {
       store.del(KEY.draft);
       cat = '';
+      customCatValue = '';
+      customCatInput.value = '';
+      customCatInput.hidden = true;
       ta.value = '';
-      sensitiveCheck.checked = false;
+      sensitive = false;
       pollQuestion.value = '';
       pollOptionInputs.forEach((inp) => { inp.value = ''; });
       chips.querySelectorAll('button').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-selected', 'false'); b.setAttribute('aria-checked', 'false'); });
@@ -1348,8 +1428,9 @@ async function viewCompose(id) {
     if (id) return;
     const payload = {
       category: cat,
+      customCategory: cat === '__custom__' ? customCatInput.value : '',
       body: ta.value,
-      sensitive: sensitiveCheck.checked,
+      sensitive,
       pollQuestion: pollQuestion.value,
       pollOptions: pollOptionInputs.map((i) => i.value),
     };
@@ -1384,17 +1465,24 @@ async function viewCompose(id) {
   const count = h('span', {});
   const pub = h('button', { class: 'btn primary', type: 'button' }, id ? 'Save changes' : 'Publish');
   const pbtn = h('button', { class: 'btn ghost', type: 'button' }, 'Preview');
-  const chips = tabBar(CATS.map((x) => [x.slug, `${x.emoji} ${x.label}`]), () => cat, (k) => { cat = k; sync(); saveDraft(); }, 'chips');
+  const chips = tabBar([...CATS.map((x) => [x.slug, `${x.emoji} ${x.label}`]), ['__custom__', '🏷️ Custom category']], () => cat, (k) => {
+    cat = k;
+    customCatInput.hidden = k !== '__custom__';
+    if (k === '__custom__') customCatInput.focus();
+    sync();
+    saveDraft();
+  }, 'chips');
   const prev = h('div', { class: 'card preview', hidden: true });
   const editor = h('div', {}, ta, h('div', { class: 'compose-meta' }, h('span', {}, 'Leave out names, emails and phone numbers. They can identify you.'), h('span', { class: 'compose-right-meta' }, draftStatus, clearDraftBtn, count)));
   function sync() {
     const n = chars(ta.value.trim());
-    count.textContent = `${n}/1000`;
-    count.className = 'count' + (n > 1000 ? ' over' : '');
-    pub.disabled = !cat || n < 10 || n > 1000;
+    count.textContent = `${n.toLocaleString()}/100,000`;
+    count.className = 'count' + (n > 100000 ? ' over' : '');
+    const catValid = cat === '__custom__' ? chars(customCatInput.value.trim()) >= 2 : Boolean(cat);
+    pub.disabled = !catValid || n < 10 || n > 100000;
   }
   ta.addEventListener('input', () => { sync(); saveDraft(); });
-  sensitiveCheck.addEventListener('change', saveDraft);
+  customCatInput.addEventListener('input', () => { sync(); saveDraft(); });
   pollQuestion.addEventListener('input', saveDraft);
   pollOptionInputs.forEach((inp) => inp.addEventListener('input', saveDraft));
   pbtn.addEventListener('click', () => {
@@ -1402,7 +1490,10 @@ async function viewCompose(id) {
     editor.hidden = previewing; prev.hidden = !previewing;
     pbtn.textContent = previewing ? 'Keep editing' : 'Preview';
     if (previewing) {
-      prev.replaceChildren(h('header', { class: 'card-head' }, seal(), h('div', { class: 'who' }, h('strong', {}, st.name), h('span', { class: 'tag' }, 'Preview')), cat ? catPill(cat) : h('span', { class: 'pill' }, 'No category yet')),
+      const catBadge = cat === '__custom__'
+        ? catPill('', customCatInput.value.trim() || 'Custom category')
+        : (cat ? catPill(cat) : h('span', { class: 'pill' }, 'No category yet'));
+      prev.replaceChildren(h('header', { class: 'card-head' }, seal(), h('div', { class: 'who' }, h('strong', {}, st.name), h('span', { class: 'tag' }, 'Preview')), catBadge),
         h('p', { class: 'story' }, ta.value.trim() || 'Nothing written yet.'));
     }
   });
@@ -1424,7 +1515,14 @@ async function viewCompose(id) {
       const qVal = pollQuestion.value.trim();
       const oVals = pollOptionInputs.map((i) => i.value.trim()).filter(Boolean);
       const poll = !id && (qVal || oVals.length) ? { question: qVal, options: oVals } : undefined;
-      const body = { category: cat, body: ta.value.trim(), sensitive: sensitiveCheck.checked, ...(poll ? { poll } : {}), ...(activeDq ? { dailyQuestionId: activeDq.id } : {}) };
+      const body = {
+        category: cat === '__custom__' ? '' : cat,
+        ...(cat === '__custom__' ? { customCategory: customCatInput.value.trim() } : {}),
+        body: ta.value.trim(),
+        sensitive,
+        ...(poll ? { poll } : {}),
+        ...(activeDq ? { dailyQuestionId: activeDq.id } : {}),
+      };
       if (id) await api('/confessions/' + id, { method: 'PUT', body }); else { await api('/confessions', { method: 'POST', body }); store.del(KEY.draft); st.dailyQuestion = null; }
       st.feed.sort = 'newest';
       toast(id ? 'Changes saved.' : 'Published.');
@@ -1433,21 +1531,97 @@ async function viewCompose(id) {
   });
   slot.replaceChildren(
     dqBanner,
-    h('label', { class: 'field-label' }, 'Category'), chips, editor, prev, sensitiveToggle, pollDisclosure,
+    h('label', { class: 'field-label' }, 'Category'), chips, customCatInput, editor, prev, pollDisclosure,
     h('div', { class: 'compose-actions' }, pub, pbtn, h('a', { class: 'btn quiet', href: '#/feed' }, 'Cancel')),
     h('p', { class: 'fine', style: 'margin-top:1.4rem' }, 'If you\'re in immediate danger, contact local emergency services or someone you trust. Moderators can\'t respond in real time.'));
   sync();
   ta.focus();
 }
 
-function commentComposer(ph, label, submit, cancel) {
+function commentComposer(ph, label, submit, cancel, initialValue = '') {
   const ta = h('textarea', { class: 'input', rows: 3, placeholder: ph, 'aria-label': ph });
-  const cnt = h('span', { class: 'count' }, '0/500');
-  const btn = h('button', { class: 'btn primary', type: 'button', disabled: true }, label);
+  ta.value = initialValue;
+  const cnt = h('span', { class: 'count' }, `${chars(initialValue.trim())}/500`);
+  const btn = h('button', { class: 'btn primary', type: 'button', disabled: chars(initialValue.trim()) < 1 }, label);
+  const menu = h('div', { class: 'mention-menu', role: 'listbox', hidden: true });
+  let mentionStart = -1;
+  let mentionTimer = null;
+  let activeIdx = 0;
+  let currentMatches = [];
+
+  const hideMenu = () => { menu.hidden = true; menu.replaceChildren(); currentMatches = []; activeIdx = 0; };
+  const pickMention = (uname) => {
+    const pos = ta.selectionStart || ta.value.length;
+    const before = ta.value.slice(0, mentionStart);
+    const after = ta.value.slice(pos);
+    const insert = `@${uname} `;
+    ta.value = before + insert + after;
+    const nextPos = before.length + insert.length;
+    ta.setSelectionRange(nextPos, nextPos);
+    hideMenu();
+    sync();
+    ta.focus();
+  };
+  const renderMenu = () => {
+    if (!currentMatches.length) { hideMenu(); return; }
+    menu.hidden = false;
+    menu.replaceChildren(currentMatches.map((u, i) => h('button', {
+      type: 'button',
+      role: 'option',
+      class: 'mention-opt' + (i === activeIdx ? ' on' : ''),
+      'aria-selected': String(i === activeIdx),
+      onmousedown: (e) => { e.preventDefault(); pickMention(u.username); },
+    }, `@${u.username}`)));
+  };
+
   const sync = () => { const n = chars(ta.value.trim()); cnt.textContent = n + '/500'; cnt.classList.toggle('over', n > 500); btn.disabled = n < 1 || n > 500; };
-  ta.addEventListener('input', sync);
-  btn.addEventListener('click', async () => { btn.disabled = true; try { await submit(ta.value.trim()); } catch (e) { fail(e); sync(); } });
-  return h('div', { class: 'ccomposer' }, ta, h('div', { class: 'row' }, cnt, h('span', { class: 'grow' }), cancel && h('button', { class: 'btn quiet', type: 'button', onclick: cancel }, 'Cancel'), btn));
+  ta.addEventListener('input', () => {
+    sync();
+    clearTimeout(mentionTimer);
+    const pos = ta.selectionStart || 0;
+    const before = ta.value.slice(0, pos);
+    const m = /(?:^|\s)@([^\s@]{1,24})$/.exec(before);
+    if (!m) { hideMenu(); return; }
+    mentionStart = before.length - m[1].length - 1;
+    const q = m[1];
+    mentionTimer = setTimeout(async () => {
+      try {
+        const res = await api(`/users/mention-search?q=${encodeURIComponent(q)}`);
+        currentMatches = res.items || [];
+        activeIdx = 0;
+        renderMenu();
+      } catch { hideMenu(); }
+    }, 150);
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (menu.hidden || !currentMatches.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); activeIdx = (activeIdx + 1) % currentMatches.length; renderMenu(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); activeIdx = (activeIdx - 1 + currentMatches.length) % currentMatches.length; renderMenu(); }
+    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickMention(currentMatches[activeIdx].username); }
+    else if (e.key === 'Escape') { e.preventDefault(); hideMenu(); }
+  });
+  ta.addEventListener('blur', () => setTimeout(hideMenu, 150));
+  btn.addEventListener('click', async () => { hideMenu(); btn.disabled = true; try { await submit(ta.value.trim()); } catch (e) { fail(e); sync(); } });
+  return h('div', { class: 'ccomposer' }, ta, menu, h('div', { class: 'row' }, cnt, h('span', { class: 'grow' }), cancel && h('button', { class: 'btn quiet', type: 'button', onclick: cancel }, 'Cancel'), btn));
+}
+
+function renderCommentBody(body, mentions = []) {
+  const list = [...new Set((mentions || []).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!list.length) return [body];
+  const escaped = list.map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`@(${escaped.join('|')})`, 'gi');
+  const map = new Map(list.map((u) => [u.toLowerCase(), u]));
+  const parts = [];
+  let last = 0;
+  let m;
+  while ((m = re.exec(body)) !== null) {
+    if (m.index > last) parts.push(body.slice(last, m.index));
+    const canonical = map.get(m[1].toLowerCase()) || m[1];
+    parts.push(h('a', { class: 'mention', href: '#/user/' + encodeURIComponent(canonical) }, '@' + canonical));
+    last = m.index + m[0].length;
+  }
+  if (last < body.length) parts.push(body.slice(last));
+  return parts;
 }
 
 function commentEl(cm, replies, c, refresh) {
@@ -1472,9 +1646,9 @@ function commentEl(cm, replies, c, refresh) {
   if (!cm.parentId) {
     actions.append(h('button', { class: 'link', type: 'button', onclick: () => {
       if (slot.firstChild) { slot.replaceChildren(); return; }
-      slot.replaceChildren(commentComposer('Write a reply…', 'Reply', async (body) => {
+      slot.replaceChildren(commentComposer('Write a reply… (type @ to mention)', 'Reply', async (body) => {
         await api(`/confessions/${c.id}/comments`, { method: 'POST', body: { body, parentId: cm.id } }); await refresh();
-      }, () => slot.replaceChildren()));
+      }, () => slot.replaceChildren(), !cm.mine ? `@${cm.author} ` : ''));
       slot.querySelector('textarea').focus();
     } }, 'Reply'));
   }
@@ -1488,7 +1662,7 @@ function commentEl(cm, replies, c, refresh) {
   }
   return h('div', { class: 'comment' },
     h('div', { class: 'c-head' }, seal(true), h('strong', {}, cm.author), h('span', { class: 'meta' }, ago(cm.createdAt))),
-    h('p', { class: 'c-body' }, cm.body), actions, slot,
+    h('p', { class: 'c-body' }, renderCommentBody(cm.body, cm.mentions)), actions, slot,
     replies.length > 0 && h('div', { class: 'replies' }, replies.map((r) => commentEl(r, [], c, refresh))));
 }
 
@@ -1515,7 +1689,7 @@ function viewDetail(id) {
           h('div', { class: 'related-head' }, h('strong', {}, item.author), h('span', { class: 'meta' }, ago(item.createdAt))),
           h('p', {}, item.snippet)))));
       slot.replaceChildren(
-        storyCard(c, { onGone: () => { location.hash = '#/feed'; } }),
+        storyCard(c, { full: true, onGone: () => { location.hash = '#/feed'; } }),
         h('section', { class: 'comments', 'aria-label': 'Comments' },
           h('div', { class: 'comments-head' }, h('h2', {}, `Comments (${cm.items.length})`), cm.items.length > 1 && sortTabs),
           commentComposer('Say something kind…', 'Post comment', async (body) => {
@@ -1629,18 +1803,116 @@ function viewActivity() {
   loadSummary();
 }
 
+function viewFeedback() {
+  document.title = 'Feedback — Afterthought';
+  let experience = 'good';
+  const expTabs = tabBar([['great', '🌟 Great'], ['good', '🙂 Good'], ['okay', '😐 Okay'], ['poor', '😕 Needs work']], () => experience, (k) => { experience = k; }, 'chips');
+  const liked = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'What did you enjoy most about Afterthought?', 'aria-label': 'What you liked' });
+  const improvements = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'What could be better?', 'aria-label': 'Suggested improvements' });
+  const featureRequests = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'Any new features you would like to see?', 'aria-label': 'Feature requests' });
+  const bugs = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'Did you run into any bugs or issues?', 'aria-label': 'Problems or bugs' });
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const submit = h('button', { class: 'btn primary lg', type: 'submit' }, 'Submit Feedback');
+
+  const form = h('form', {
+    class: 'panel feedback-form',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      error.hidden = true;
+      submit.disabled = true;
+      try {
+        await api('/feedback', {
+          method: 'POST',
+          body: {
+            experience,
+            liked: liked.value.trim(),
+            improvements: improvements.value.trim(),
+            featureRequests: featureRequests.value.trim(),
+            bugs: bugs.value.trim(),
+          },
+        });
+        liked.value = '';
+        improvements.value = '';
+        featureRequests.value = '';
+        bugs.value = '';
+        toast('Thank you! Your feedback has been submitted.');
+      } catch (ex) {
+        error.textContent = ex.message;
+        error.hidden = false;
+      } finally {
+        submit.disabled = false;
+      }
+    },
+  },
+  h('label', { class: 'field-label' }, 'Overall experience'), expTabs,
+  h('label', { class: 'field-label' }, 'What did you like?'), liked,
+  h('label', { class: 'field-label' }, 'What improvements would you suggest?'), improvements,
+  h('label', { class: 'field-label' }, 'What features would you like to see?'), featureRequests,
+  h('label', { class: 'field-label' }, 'Any problems or bugs experienced?'), bugs,
+  error,
+  submit);
+
+  shell('feedback', h('div', { class: 'col' },
+    h('h1', { class: 'page-title' }, 'Share Feedback'),
+    h('p', { class: 'muted', style: 'margin-bottom:1.1rem' }, 'Help us make Afterthought better. Your feedback goes directly to the team.'),
+    form));
+}
+
+async function viewUserProfile(username) {
+  document.title = `@${username} — Afterthought`;
+  const my = navId;
+  const headerSlot = h('div', { class: 'panel' }, 'Loading profile…');
+  const list = storyList((p) => api(`/users/${encodeURIComponent(username)}/profile?page=${p}`),
+    emptyState('No confessions yet', `@${username} hasn't shared any visible stories yet.`));
+  shell('home', h('div', { class: 'col' },
+    h('a', { class: 'back', href: '#/feed', onclick: (e) => { if (history.length > 1) { e.preventDefault(); history.back(); } } }, icon('arrow-left', 18), 'Back'),
+    headerSlot, list.el));
+  try {
+    const res = await api(`/users/${encodeURIComponent(username)}/profile?page=1`);
+    if (my !== navId) return;
+    const p = res.profile;
+    headerSlot.replaceChildren(
+      h('div', { class: 'profile-head-compact' },
+        seal(),
+        h('div', {},
+          h('strong', { class: 'profile-name' }, p.username),
+          h('p', { class: 'meta' }, `Joined ${new Date(p.createdAt).toLocaleDateString()} · ${p.totalConfessions} ${p.totalConfessions === 1 ? 'confession' : 'confessions'}`)),
+        p.suspended && h('span', { class: 'pill sensitive-pill' }, 'Suspended')));
+    list.reload();
+  } catch (e) {
+    if (my !== navId) return;
+    headerSlot.replaceChildren(emptyState('User not found', e.message, ['Back to stories', '#/feed']));
+  }
+}
+
 function viewSettings() {
+  document.title = 'Account settings — Afterthought';
   const username = authField('settings-username', 'Username', 'text', { maxlength: 30, autocomplete: 'username' });
   username.input.value = st.username;
   const usernameError = h('p', { class: 'error', role: 'alert', hidden: true });
   const saveUsername = h('button', { class: 'btn primary', type: 'submit' }, 'Save username');
-  const usernameForm = h('form', { class: 'settings-form', onsubmit: async (e) => {
+  const usernameForm = h('form', { class: 'settings-form', hidden: true, onsubmit: async (e) => {
     e.preventDefault(); usernameError.hidden = true; saveUsername.disabled = true;
     try {
       const r = await api('/me', { method: 'PATCH', body: { username: username.input.value } });
       st.username = r.username; st.name = r.name; toast('Username updated. Your activity is unchanged.'); viewSettings();
     } catch (ex) { usernameError.textContent = ex.message; usernameError.hidden = false; saveUsername.disabled = false; }
-  } }, username.label, username.input, usernameError, saveUsername);
+  } }, username.label, username.input, usernameError,
+  h('div', { class: 'settings-form-actions' },
+    saveUsername,
+    h('button', { class: 'btn ghost', type: 'button', onclick: () => {
+      username.input.value = st.username;
+      usernameError.hidden = true;
+      usernameForm.hidden = true;
+      changeUsername.hidden = false;
+      changeUsername.setAttribute('aria-expanded', 'false');
+    } }, 'Cancel')));
+  const changeUsername = h('button', { class: 'btn ghost', type: 'button', 'aria-expanded': 'false', onclick: () => {
+    usernameForm.hidden = false;
+    changeUsername.hidden = true;
+    changeUsername.setAttribute('aria-expanded', 'true');
+    username.input.focus();
+  } }, 'Change username');
 
   const currentPassword = authField('settings-current-password', 'Current password', 'password', { maxlength: 128, autocomplete: 'current-password' });
   const newPassword = authField('settings-new-password', 'New password', 'password', { minlength: 4, maxlength: 128, autocomplete: 'new-password' });
@@ -1726,37 +1998,21 @@ function viewSettings() {
     mutesSlot.replaceWith(listEl);
   }).catch(() => { mutesSlot.textContent = 'Could not load muted authors.'; });
 
-  const prefsSlot = h('p', { class: 'muted' }, 'Loading notification preferences…');
-  api('/me/notification-prefs').then(({ prefs }) => {
-    const items = [
-      ['reactions', 'Reactions on your stories'],
-      ['comments', 'Comments on your stories'],
-      ['replies', 'Replies to your comments'],
-      ['commentLikes', 'Likes on your comments'],
-      ['dailyQuestion', 'Interactions on your Question of the Day answers'],
-    ];
-    const boxes = Object.fromEntries(items.map(([k]) => [k, h('input', { type: 'checkbox', checked: prefs[k] !== false })]));
-    const savePrefs = async () => {
-      const next = Object.fromEntries(items.map(([k]) => [k, boxes[k].checked]));
-      try { await api('/me/notification-prefs', { method: 'PUT', body: next }); toast('Notification preferences saved.'); }
-      catch (e) { fail(e); }
-    };
-    items.forEach(([k]) => boxes[k].addEventListener('change', savePrefs));
-    prefsSlot.replaceWith(h('div', { class: 'notif-prefs-list' },
-      items.map(([k, label]) => h('label', { class: 'saved-check' }, boxes[k], ' ', label))));
-  }).catch(() => { prefsSlot.textContent = 'Could not load notification preferences.'; });
-
   shell('settings', h('div', { class: 'col' }, h('h1', { class: 'page-title' }, 'Account settings'),
-    h('section', { class: 'panel' }, h('h2', {}, 'Username'), h('p', {}, 'This is how your confessions and comments are signed. Changing it does not affect your activity.'), usernameForm),
-    h('section', { class: 'panel' }, h('h2', {}, 'Notification preferences'), h('p', {}, 'Choose which anonymous notifications you want to receive.'), prefsSlot),
+    h('section', { class: 'panel compact-profile-panel' },
+      h('div', { class: 'compact-profile-row' },
+        h('div', { class: 'compact-profile-info' },
+          h('strong', { class: 'compact-username' }, st.username),
+          h('span', { class: 'meta' }, `Anonymous account · @${st.username}`)),
+        changeUsername),
+      usernameForm),
     h('section', { class: 'panel' }, h('h2', {}, 'Muted authors'), h('p', {}, 'Confessions from muted authors are hidden from your Feed and Explore.'), mutesSlot),
     passwordDisclosure,
     recoveryDisclosure,
     h('section', { class: 'panel' }, h('h2', {}, 'Your privacy'),
       h('p', {}, 'Your account uses a username and password only. No real name, email or phone number is required. Authentication uses a private, persistent, secure cookie.')),
     h('section', { class: 'panel' }, h('h2', {}, 'Read more'), h('div', { class: 'links' },
-      h('a', { class: 'btn ghost', href: '#/guidelines' }, 'Community guidelines'), h('a', { class: 'btn ghost', href: '#/privacy' }, 'Privacy information'))),
-    h('section', { class: 'panel' }, h('h2', {}, 'Sign out'), h('p', {}, 'You can sign back in anytime with your username and password.'), logout)));
+      h('a', { class: 'btn ghost', href: '#/guidelines' }, 'Community guidelines'), h('a', { class: 'btn ghost', href: '#/privacy' }, 'Privacy information')))));
 }
 
 /* ---------- Router ---------- */
@@ -1771,12 +2027,13 @@ const routes = [
   [/^\/feed$/, () => viewFeed()],
   [/^\/explore$/, () => viewExplore()],
   [/^\/notifications$/, () => viewNotifications()],
+  [/^\/feedback$/, () => viewFeedback()],
+  [/^\/user\/([^/]+)$/, (m) => viewUserProfile(decodeURIComponent(m[1]))],
   [/^\/questions$/, () => viewQuestions()],
   [/^\/questions\/(\d+)$/, (m) => viewQuestionResponses(Number(m[1]))],
   [/^\/create$/, () => viewCompose()],
   [/^\/edit\/(\d+)$/, (m) => viewCompose(Number(m[1]))],
   [/^\/confession\/(\d+)$/, (m) => viewDetail(Number(m[1]))],
-  [/^\/activity$/, () => viewActivity()],
   [/^\/settings$/, () => viewSettings()],
 ];
 
@@ -1791,11 +2048,12 @@ async function render() {
       try {
         const account = await api('/auth/session', { auth: false });
         st.name = account.name; st.username = account.username; st.isAdmin = Boolean(account.isAdmin);
+        st.blocked = Boolean(account.blocked); st.blockedReason = account.blockedReason || '';
         store.del(KEY.legacyToken); store.del(KEY.legacyName);
         refreshUnreadCount();
       } catch (e) {
         if (e.status !== 401) throw e;
-        st.name = null; st.username = null; st.isAdmin = false;
+        st.name = null; st.username = null; st.isAdmin = false; st.blocked = false; st.blockedReason = '';
       }
     })();
   }
