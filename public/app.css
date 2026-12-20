@@ -81,6 +81,7 @@ textarea.input{resize:vertical;line-height:1.5}
 .site-nav a:not(.btn):hover,.site-nav a:not(.btn).on{color:var(--ink)}
 .hero.hero-banner{position:relative;isolation:isolate;display:flex;align-items:center;min-height:clamp(430px,62vh,560px);padding:clamp(2.5rem,5vw,4rem) clamp(1.25rem,3vw,2.5rem);margin:1.25rem 0 2.5rem;border-radius:24px;overflow:hidden;border:1px solid var(--line);box-shadow:0 24px 60px rgba(0,0,0,.35)}
 .hero-banner-bg{position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#0B080E 0%,#0B080E 36%,rgba(11,8,14,.72) 54%,rgba(11,8,14,.18) 78%,rgba(11,8,14,.28) 100%),url('/hero-banner.jpg') right center/cover no-repeat}
+.hero-banner-img{display:none}
 .hero-copy{max-width:560px;position:relative;z-index:1;animation:cardSlideIn .5s cubic-bezier(.22,1,.36,1) backwards}
 .hero-eyebrow{display:flex;align-items:center;gap:.8rem;margin:0 0 1.25rem;color:var(--muted);font-size:.82rem;letter-spacing:.08em;text-transform:uppercase;font-weight:600;animation:softBlink 3.2s ease-in-out infinite}
 .hero-eyebrow::before,.hero-eyebrow::after{content:"";width:30px;height:1px;background:var(--line-strong)}
@@ -110,7 +111,9 @@ textarea.input{resize:vertical;line-height:1.5}
 }
 @media(max-width:760px){
   .hero.hero-banner{flex-direction:column;align-items:stretch;min-height:unset;padding:0;margin:.85rem 0 1.75rem;border-radius:18px;background:#0B080E}
-  .hero-banner-bg{position:relative;inset:auto;width:100%;aspect-ratio:16/10;height:auto;background:linear-gradient(180deg,rgba(11,8,14,.04) 0%,rgba(11,8,14,.14) 72%,#0B080E 100%),url('/hero-banner.jpg') 98% center/172% auto no-repeat}
+  .hero-banner-bg{position:relative;inset:auto;width:100%;height:clamp(210px,56vw,260px);overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;background:#0B080E;scrollbar-width:none}
+  .hero-banner-bg::-webkit-scrollbar{display:none}
+  .hero-banner-img{display:block;height:100%;width:auto;max-width:none;object-fit:contain}
   .hero-copy{max-width:none;padding:1.05rem clamp(1rem,4vw,1.35rem) 1.45rem}
   .hero-eyebrow{font-size:clamp(.68rem,2.6vw,.76rem);gap:.55rem;margin-bottom:.8rem;justify-content:center;flex-wrap:nowrap;text-align:center}
   .hero-eyebrow::before,.hero-eyebrow::after{width:18px;flex:none}
