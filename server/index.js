@@ -14,7 +14,9 @@ const CSRF_COOKIE = 'confess_csrf';
 const REACTIONS = ['love', 'support', 'feel_you', 'haha', 'heartbroken', 'really'];
 const REPORT_REASONS = ['inappropriate', 'harassment', 'hate', 'spam', 'personal_info', 'threat'];
 
-fs.mkdirSync(dataDir, { recursive: true });
+try {
+  fs.mkdirSync(dataDir, { recursive: true });
+} catch { /* read-only filesystem on serverless */ }
 
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'adminrakin1436618';
@@ -22,10 +24,14 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'adminrakin1436618';
 let ADMIN_TOKEN = process.env.ADMIN_TOKEN;
 if (!ADMIN_TOKEN) {
   const file = path.join(dataDir, 'admin-token.txt');
-  if (fs.existsSync(file)) ADMIN_TOKEN = fs.readFileSync(file, 'utf8').trim();
-  else {
+  try {
+    if (fs.existsSync(file)) ADMIN_TOKEN = fs.readFileSync(file, 'utf8').trim();
+    else {
+      ADMIN_TOKEN = crypto.randomBytes(18).toString('base64url');
+      fs.writeFileSync(file, ADMIN_TOKEN, { mode: 0o600 });
+    }
+  } catch {
     ADMIN_TOKEN = crypto.randomBytes(18).toString('base64url');
-    fs.writeFileSync(file, ADMIN_TOKEN, { mode: 0o600 });
   }
 }
 
@@ -154,6 +160,16 @@ app.use((req, res, next) => {
   });
   next();
 });
+let connectPromise = null;
+function ensureConnected() {
+  if (!connectPromise) connectPromise = connect().catch((err) => { connectPromise = null; throw err; });
+  return connectPromise;
+}
+
+app.use('/api', (req, res, next) => {
+  ensureConnected().then(() => next()).catch(next);
+});
+
 app.use(express.json({ limit: '512kb' }));
 app.use('/api', rateLimit({ keyPrefix: 'api-ip', max: 120, windowMs: 60e3 }));
 app.use('/api/admin', rateLimit({ keyPrefix: 'admin-ip', max: 60, windowMs: 60e3 }));
@@ -2531,12 +2547,16 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   res.status(500).json({ error: 'Something went wrong on our side. Try again.' });
 });
 
-connect().then(() => {
-  app.listen(PORT, () => {
-    console.log(`Afterthought running at http://localhost:${PORT}`);
-    console.log(`Moderation: http://localhost:${PORT}/admin  (token: ${process.env.ADMIN_TOKEN ? '[from ADMIN_TOKEN]' : ADMIN_TOKEN})`);
+if (!process.env.VERCEL && require.main === module) {
+  ensureConnected().then(() => {
+    app.listen(PORT, () => {
+      console.log(`Afterthought running at http://localhost:${PORT}`);
+      console.log(`Moderation: http://localhost:${PORT}/admin  (token: ${process.env.ADMIN_TOKEN ? '[from ADMIN_TOKEN]' : ADMIN_TOKEN})`);
+    });
+  }).catch((error) => {
+    console.error(`MongoDB connection failed: ${error.message}`);
+    process.exitCode = 1;
   });
-}).catch((error) => {
-  console.error(`MongoDB connection failed: ${error.message}`);
-  process.exitCode = 1;
-});
+}
+
+module.exports = app;
