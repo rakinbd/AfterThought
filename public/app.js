@@ -734,6 +734,19 @@ function viewLanding() {
           h('p', { class: 'muted', style: 'font-size:1.08rem' }, 'People are more honest when nobody is watching. Your account uses only a username and password: no email, phone number or real name.')),
         h('div', {}, h('ul', {}, h('li', {}, 'No real-identity details required.'), h('li', {}, 'Edit or delete your own confessions any time.'), h('li', {}, 'Every report is reviewed by a moderator.')),
           h('p', { class: 'fine' }, 'A display name hides you from other readers. It doesn\'t guarantee the platform can\'t identify an abusive session: your posts are tied to a private anonymous ID so you can come back to them.'))))), 'home');
+
+  const els = document.querySelectorAll('.section > h2, .section > .lead, .steps .step, .cat-grid .cat, .why > div, .why li');
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (en.isIntersecting) {
+          en.target.classList.add('in-view');
+          io.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.14, rootMargin: '0px 0px -24px 0px' });
+    els.forEach((el) => { el.classList.add('reveal-left'); io.observe(el); });
+  }
 }
 
 function viewStart() {
