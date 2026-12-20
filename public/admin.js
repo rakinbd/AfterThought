@@ -196,7 +196,7 @@ function reportsView(items) {
     return h('section', { class: 'panel item report-card' },
       h('div', { class: 'report-top' },
         h('div', {},
-          h('span', { class: 'pill' }, it.targetType === 'confession' ? 'Confession' : 'Comment'), ' ',
+          h('span', { class: 'pill' }, it.targetType === 'confession' ? 'Confession' : it.targetType === 'dilemma' ? 'Dilemma' : it.targetType === 'dilemma_comment' ? 'Dilemma Comment' : 'Comment'), ' ',
           h('strong', {}, u ? `@${u.username}` : it.content.author), ' ',
           u && u.blocked && h('span', { class: 'pill sensitive-pill' }, 'Blocked'), ' ',
           h('span', { class: 'meta' }, `${it.count} report${it.count === 1 ? '' : 's'} · Posted ${fmtDate(it.content.createdAt)}`)),

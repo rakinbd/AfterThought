@@ -2109,13 +2109,41 @@ app.post('/api/reports', auth, wrap(async (req) => {
   requireNotBlocked(req);
   limit('report:' + req.session.id, 10, 15 * 60e3);
   const { targetType, targetId, reason } = req.body || {};
-  if (!['confession', 'comment'].includes(targetType)) bad('Unknown report target.');
+  if (!['confession', 'comment', 'dilemma', 'dilemma_comment'].includes(targetType)) bad('Unknown report target.');
   if (!REPORT_REASONS.includes(reason)) bad('Choose a reason for the report.');
   const id = Number(targetId);
+  if (!Number.isInteger(id) || id < 1) bad('That content is no longer available.', 404);
+  const details = req.body.details ? String(req.body.details).replace(/[\u0000-\u001F]/g, ' ').trim().slice(0, 300) : null;
+
+  if (targetType === 'dilemma' || targetType === 'dilemma_comment') {
+    const db = getDb();
+    let dilemmaId = id;
+    let commentId = null;
+    if (targetType === 'dilemma') {
+      const exists = await db.collection('dilemmas').findOne({ id, status: 'visible' }, { projection: { _id: 1 } });
+      if (!exists) bad('That dilemma is no longer available.', 404);
+    } else {
+      const cm = await db.collection('dilemma_comments').findOne({ id, status: 'visible' }, { projection: { _id: 0, dilemmaId: 1 } });
+      if (!cm) bad('That comment is no longer available.', 404);
+      dilemmaId = cm.dilemmaId;
+      commentId = id;
+    }
+    try {
+      const repId = await nextId('dilemma_reports');
+      await db.collection('dilemma_reports').updateOne(
+        { targetType, dilemmaId, commentId, reporterId: req.session.id },
+        { $setOnInsert: { id: repId, reason, details: details || null, status: 'open', createdAt: now() } },
+        { upsert: true },
+      );
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+    }
+    return { ok: true };
+  }
+
   const targetCollection = targetType === 'confession' ? 'confessions' : 'comments';
   const exists = await getDb().collection(targetCollection).findOne({ id, status: 'visible' }, { projection: { _id: 1 } });
   if (!exists) bad('That content is no longer available.', 404);
-  const details = req.body.details ? String(req.body.details).replace(/[\u0000-\u001F]/g, ' ').trim().slice(0, 300) : null;
   try {
     await getDb().collection('reports').updateOne(
       { targetType, targetId: id, reporterId: req.session.id },
@@ -2258,6 +2286,63 @@ app.get('/api/admin/reports', adminAuth, wrap(async () => {
       created_at: report.createdAt,
     }));
     items.push({ targetType, targetId, count: group.n, content, reportedUser, context, reports });
+  }
+  const dGroups = await db.collection('dilemma_reports').aggregate([
+    { $match: { status: 'open' } },
+    { $group: { _id: { targetType: '$targetType', dilemmaId: '$dilemmaId', commentId: '$commentId' }, n: { $sum: 1 }, firstAt: { $min: '$createdAt' } } },
+    { $sort: { n: -1, firstAt: 1 } },
+  ]).toArray();
+  for (const dg of dGroups) {
+    const { targetType, dilemmaId, commentId } = dg._id;
+    const targetId = targetType === 'dilemma' ? dilemmaId : commentId;
+    const row = targetType === 'dilemma'
+      ? await db.collection('dilemmas').findOne({ id: dilemmaId, status: 'visible' })
+      : await db.collection('dilemma_comments').findOne({ id: commentId, status: 'visible' });
+    if (!row) {
+      await db.collection('dilemma_reports').updateMany({ targetType, dilemmaId, commentId, status: 'open' }, { $set: { status: 'closed' } });
+      continue;
+    }
+    const account = await db.collection('accounts').findOne({ id: row.userId }, { projection: { _id: 0, id: 1, username: 1, createdAt: 1, lastActiveAt: 1, blocked: 1, blockedReason: 1, country: 1 } });
+    const userConfessions = await db.collection('confessions').countDocuments({ sessionId: row.userId, status: 'visible' });
+    const reportedUser = account ? {
+      id: account.id,
+      username: account.username,
+      displayName: account.username,
+      createdAt: account.createdAt,
+      lastActiveAt: account.lastActiveAt || account.createdAt,
+      blocked: Boolean(account.blocked),
+      blockedReason: account.blockedReason || '',
+      country: account.country || 'Unknown',
+      totalConfessions: userConfessions,
+      totalReports: dg.n,
+    } : null;
+    const parentDilemma = targetType === 'dilemma' ? row : await db.collection('dilemmas').findOne({ id: dilemmaId }, { projection: { title: 1, category: 1 } });
+    const context = {
+      dilemmaId,
+      directUrl: `/#/dilemma/${dilemmaId}`,
+      parentSnippet: parentDilemma ? parentDilemma.title : '',
+      category: parentDilemma ? parentDilemma.category : '',
+    };
+    const content = targetType === 'dilemma'
+      ? { body: `${row.title}${row.description ? '\n\n' + row.description : ''}`, category: row.category, author: 'Anonymous', createdAt: row.createdAt }
+      : { body: row.content, dilemma_id: dilemmaId, author: 'Anonymous', createdAt: row.createdAt };
+    const reportRows = await db.collection('dilemma_reports')
+      .find({ targetType, dilemmaId, commentId, status: 'open' }, { projection: { _id: 0, reporterId: 1, reason: 1, details: 1, createdAt: 1 } })
+      .sort({ createdAt: 1 })
+      .toArray();
+    const reporterIds = [...new Set(reportRows.map((r) => r.reporterId))];
+    const reporterAccounts = reporterIds.length
+      ? await db.collection('accounts').find({ id: { $in: reporterIds } }, { projection: { _id: 0, id: 1, username: 1 } }).toArray()
+      : [];
+    const reporterMap = Object.fromEntries(reporterAccounts.map((a) => [a.id, a.username]));
+    const reports = reportRows.map((report) => ({
+      reporterId: report.reporterId,
+      reporterUsername: reporterMap[report.reporterId] || `user_${report.reporterId}`,
+      reason: report.reason,
+      details: report.details,
+      created_at: report.createdAt,
+    }));
+    items.push({ targetType, targetId, count: dg.n, content, reportedUser, context, reports });
   }
   const [confessions, comments, accounts, newFeedback, byCategory, byReason, byStatus] = await Promise.all([
     db.collection('confessions').countDocuments({ status: 'visible' }),
@@ -2443,9 +2528,29 @@ app.patch('/api/admin/feedback/:id', adminAuth, wrap(async (req) => {
 app.post('/api/admin/resolve', adminAuth, wrap(async (req) => {
   const { targetType, targetId, action } = req.body || {};
   const id = Number(targetId);
-  if (!['confession', 'comment'].includes(targetType) || !Number.isInteger(id)) bad('Invalid target.');
+  if (!['confession', 'comment', 'dilemma', 'dilemma_comment'].includes(targetType) || !Number.isInteger(id)) bad('Invalid target.');
   if (!['remove', 'dismiss'].includes(action)) bad('Invalid action.');
   const db = getDb();
+  if (targetType === 'dilemma' || targetType === 'dilemma_comment') {
+    await withTransaction(async (session) => {
+      if (action === 'remove') {
+        if (targetType === 'dilemma') {
+          await db.collection('dilemmas').updateOne({ id }, { $set: { status: 'removed', updatedAt: now() } }, { session });
+        } else {
+          await db.collection('dilemma_comments').updateMany({ $or: [{ id }, { parentId: id }] }, { $set: { status: 'removed' } }, { session });
+        }
+      }
+      const filter = targetType === 'dilemma'
+        ? { targetType, dilemmaId: id, status: 'open' }
+        : { targetType, commentId: id, status: 'open' };
+      await db.collection('dilemma_reports').updateMany(
+        filter,
+        { $set: { status: action === 'remove' ? 'actioned' : 'dismissed' } },
+        { session },
+      );
+    });
+    return { ok: true };
+  }
   await withTransaction(async (session) => {
     if (action === 'remove') {
       if (targetType === 'confession') {
@@ -2464,6 +2569,542 @@ app.post('/api/admin/resolve', adminAuth, wrap(async (req) => {
     );
   });
   return { ok: true };
+}));
+
+/* ---------- Anonymous Dilemma API ---------- */
+const DILEMMA_CATEGORIES = [
+  { slug: 'relationship', label: 'Relationship', emoji: '💞' },
+  { slug: 'friendship', label: 'Friendship', emoji: '🫂' },
+  { slug: 'family', label: 'Family', emoji: '🏡' },
+  { slug: 'life_career', label: 'Life & Career', emoji: '🧭' },
+  { slug: 'personal_choices', label: 'Personal Choices', emoji: '⚖️' },
+  { slug: 'moral_dilemmas', label: 'Moral Dilemmas', emoji: '🕯️' },
+];
+const DILEMMA_CAT_SET = new Set(DILEMMA_CATEGORIES.map((c) => c.slug));
+const DILEMMA_COMMENT_REACTIONS = ['agree', 'insightful', 'empathy'];
+
+function parseVotingDeadline(raw) {
+  if (raw == null || raw === '') return null;
+  const ts = typeof raw === 'number' ? raw : Date.parse(String(raw));
+  if (!Number.isFinite(ts)) bad('Invalid voting deadline.');
+  const minTs = now() + 5 * 60e3;
+  const maxTs = now() + 90 * 24 * 3600e3;
+  if (ts < minTs) bad('Voting deadline must be at least 5 minutes in the future.');
+  if (ts > maxTs) bad('Voting deadline can be at most 90 days in the future.');
+  return Math.floor(ts);
+}
+
+function validateDilemmaOptions(rawOptions) {
+  if (!Array.isArray(rawOptions)) bad('Provide between 2 and 4 voting options.');
+  const cleaned = rawOptions
+    .map((o) => (typeof o === 'string' ? o : (o && typeof o.text === 'string' ? o.text : '')))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (cleaned.length < 2 || cleaned.length > 4) bad('Include between 2 and 4 voting options.');
+  const seen = new Set();
+  return cleaned.map((opt, idx) => {
+    const text = cleanText(opt, 1, 100, `Option ${idx + 1}`);
+    const key = text.toLowerCase();
+    if (seen.has(key)) bad('Voting options must be distinct from one another.');
+    seen.add(key);
+    return text;
+  });
+}
+
+function shapeDilemmaDoc(doc, optionRows, voteRows, commentCount, me) {
+  const mine = doc.userId === me;
+  const isExpired = Boolean(doc.votingDeadline && now() > doc.votingDeadline);
+  const myVoteRow = voteRows.find((v) => v.userId === me);
+  const myVoteOptionId = myVoteRow ? myVoteRow.optionId : null;
+  const totalVotes = voteRows.length;
+  const hideResultsUntilVote = Boolean(doc.hideResultsUntilVote);
+  const canShowResults = !hideResultsUntilVote || myVoteOptionId !== null || mine || isExpired;
+  const sortedOpts = [...optionRows].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0) || a.id - b.id);
+  const options = sortedOpts.map((opt) => {
+    const count = voteRows.filter((v) => v.optionId === opt.id).length;
+    const percentage = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+    return {
+      id: opt.id,
+      text: opt.optionText,
+      votes: canShowResults ? count : null,
+      percentage: canShowResults ? percentage : null,
+    };
+  });
+  const votingStatus = isExpired ? 'expired' : mine ? 'creator' : myVoteOptionId !== null ? 'voted' : 'open';
+  const canVote = !isExpired && !mine && (myVoteOptionId === null || Boolean(doc.allowVoteChange));
+  return {
+    id: doc.id,
+    author: 'Anonymous',
+    title: doc.title,
+    description: doc.description || '',
+    category: doc.category,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt || doc.createdAt,
+    edited: Boolean(doc.editedAt),
+    allowVoteChange: Boolean(doc.allowVoteChange),
+    allowReasoning: Boolean(doc.allowReasoning),
+    hideResultsUntilVote,
+    votingDeadline: doc.votingDeadline || null,
+    isExpired,
+    mine,
+    myVoteOptionId,
+    canShowResults,
+    canVote,
+    votingStatus,
+    totalVotes,
+    commentsCount: commentCount || 0,
+    featuredDate: doc.featuredDate || null,
+    options,
+  };
+}
+
+async function hydrateDilemmas(docs, me) {
+  if (!docs.length) return [];
+  const db = getDb();
+  const ids = docs.map((d) => d.id);
+  const [optRows, voteRows, commentCounts] = await Promise.all([
+    db.collection('dilemma_options').find({ dilemmaId: { $in: ids } }).toArray(),
+    db.collection('dilemma_votes').find({ dilemmaId: { $in: ids } }).toArray(),
+    db.collection('dilemma_comments').aggregate([
+      { $match: { dilemmaId: { $in: ids }, status: 'visible' } },
+      { $group: { _id: '$dilemmaId', count: { $sum: 1 } } },
+    ]).toArray(),
+  ]);
+  const optByD = new Map();
+  optRows.forEach((o) => { if (!optByD.has(o.dilemmaId)) optByD.set(o.dilemmaId, []); optByD.get(o.dilemmaId).push(o); });
+  const voteByD = new Map();
+  voteRows.forEach((v) => { if (!voteByD.has(v.dilemmaId)) voteByD.set(v.dilemmaId, []); voteByD.get(v.dilemmaId).push(v); });
+  const commMap = new Map(commentCounts.map((c) => [c._id, c.count]));
+  return docs.map((doc) => shapeDilemmaDoc(doc, optByD.get(doc.id) || [], voteByD.get(doc.id) || [], commMap.get(doc.id) || 0, me));
+}
+
+app.get('/api/dilemmas/categories', wrap(() => ({ items: DILEMMA_CATEGORIES })));
+
+app.get('/api/dilemmas/overview', auth, wrap(async (req) => {
+  const db = getDb();
+  const today = todayIso();
+  const muted = await db.collection('mutes').find({ sessionId: req.session.id }, { projection: { mutedSessionId: 1 } }).toArray();
+  const mutedIds = muted.map((m) => m.mutedSessionId);
+  const baseMatch = { status: 'visible', ...(mutedIds.length ? { userId: { $nin: mutedIds } } : {}) };
+
+  let dailyDoc = await db.collection('dilemmas').findOne({ status: 'visible', featuredDate: today });
+  if (!dailyDoc) {
+    const candidates = await db.collection('dilemmas').aggregate([
+      { $match: { status: 'visible', $or: [{ votingDeadline: null }, { votingDeadline: { $gt: now() } }] } },
+      { $lookup: { from: 'dilemma_votes', localField: 'id', foreignField: 'dilemmaId', as: 'vs' } },
+      { $lookup: { from: 'dilemma_comments', let: { did: '$id' }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$dilemmaId', '$$did'] }, { $eq: ['$status', 'visible'] }] } } }], as: 'cs' } },
+      { $addFields: {
+        neverFeatured: { $cond: [{ $or: [{ $eq: ['$featuredDate', null] }, { $not: ['$featuredDate'] }] }, 1, 0] },
+        score: { $add: [{ $multiply: [{ $size: '$vs' }, 2] }, { $multiply: [{ $size: '$cs' }, 3] }] },
+      } },
+      { $sort: { neverFeatured: -1, featuredDate: 1, score: -1, createdAt: -1 } },
+      { $limit: 1 },
+    ]).toArray();
+    if (candidates[0]) {
+      await db.collection('dilemmas').updateOne({ id: candidates[0].id, featuredDate: { $ne: today } }, { $set: { featuredDate: today } });
+      dailyDoc = await db.collection('dilemmas').findOne({ id: candidates[0].id });
+    }
+  }
+  if (dailyDoc && mutedIds.includes(dailyDoc.userId)) dailyDoc = null;
+
+  const recentCutoff = now() - 14 * 24 * 3600e3;
+  const trendingDocs = await db.collection('dilemmas').aggregate([
+    { $match: baseMatch },
+    { $lookup: { from: 'dilemma_votes', localField: 'id', foreignField: 'dilemmaId', as: 'vs' } },
+    { $lookup: { from: 'dilemma_comments', let: { did: '$id' }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$dilemmaId', '$$did'] }, { $eq: ['$status', 'visible'] }] } } }], as: 'cs' } },
+    { $addFields: {
+      voteCount: { $size: '$vs' },
+      commCount: { $size: '$cs' },
+      recencyBoost: { $cond: [{ $gte: ['$createdAt', recentCutoff] }, 4, 0] },
+    } },
+    { $addFields: {
+      trendScore: { $add: [{ $multiply: ['$voteCount', 2] }, { $multiply: ['$commCount', 3] }, '$recencyBoost'] },
+      engagement: { $add: ['$voteCount', '$commCount'] },
+    } },
+    { $match: { engagement: { $gt: 0 } } },
+    { $sort: { trendScore: -1, createdAt: -1, id: -1 } },
+    { $limit: 3 },
+  ]).toArray();
+
+  const toHydrate = [...(dailyDoc ? [dailyDoc] : []), ...trendingDocs];
+  const hydrated = await hydrateDilemmas(toHydrate, req.session.id);
+  const byId = new Map(hydrated.map((hItem) => [hItem.id, hItem]));
+  return {
+    daily: dailyDoc ? byId.get(dailyDoc.id) || null : null,
+    trending: trendingDocs.map((t) => byId.get(t.id)).filter(Boolean),
+  };
+}));
+
+app.get('/api/dilemmas', auth, wrap(async (req) => {
+  const db = getDb();
+  const page = pageNumber(req.query.page);
+  const scope = ['all', 'mine', 'voted'].includes(req.query.scope) ? req.query.scope : 'all';
+  const sort = ['latest', 'most_voted', 'most_discussed', 'trending'].includes(req.query.sort) ? req.query.sort : 'latest';
+  const category = typeof req.query.category === 'string' && DILEMMA_CAT_SET.has(req.query.category) ? req.query.category : '';
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+
+  const match = { status: 'visible' };
+  if (category) match.category = category;
+  if (q) {
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    match.$or = [
+      { title: { $regex: escaped, $options: 'i' } },
+      { description: { $regex: escaped, $options: 'i' } },
+    ];
+  }
+  if (scope === 'mine') {
+    match.userId = req.session.id;
+  } else if (scope === 'voted') {
+    const myVotes = await db.collection('dilemma_votes').find({ userId: req.session.id }, { projection: { dilemmaId: 1, createdAt: 1 } }).sort({ createdAt: -1 }).toArray();
+    if (!myVotes.length) return { items: [], hasMore: false };
+    match.id = { $in: myVotes.map((v) => v.dilemmaId) };
+  } else {
+    const muted = await db.collection('mutes').find({ sessionId: req.session.id }, { projection: { mutedSessionId: 1 } }).toArray();
+    if (muted.length) match.userId = { $nin: muted.map((m) => m.mutedSessionId) };
+  }
+
+  const recentCutoff = now() - 14 * 24 * 3600e3;
+  const pipeline = [{ $match: match }];
+  if (sort !== 'latest') {
+    pipeline.push(
+      { $lookup: { from: 'dilemma_votes', localField: 'id', foreignField: 'dilemmaId', as: 'vs' } },
+      { $lookup: { from: 'dilemma_comments', let: { did: '$id' }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$dilemmaId', '$$did'] }, { $eq: ['$status', 'visible'] }] } } }], as: 'cs' } },
+      { $addFields: {
+        voteCount: { $size: '$vs' },
+        commCount: { $size: '$cs' },
+        trendScore: { $add: [
+          { $multiply: [{ $size: '$vs' }, 2] },
+          { $multiply: [{ $size: '$cs' }, 3] },
+          { $cond: [{ $gte: ['$createdAt', recentCutoff] }, 4, 0] },
+        ] },
+      } },
+    );
+    if (sort === 'most_voted') pipeline.push({ $sort: { voteCount: -1, createdAt: -1, id: -1 } });
+    else if (sort === 'most_discussed') pipeline.push({ $sort: { commCount: -1, createdAt: -1, id: -1 } });
+    else pipeline.push({ $sort: { trendScore: -1, createdAt: -1, id: -1 } });
+  } else {
+    pipeline.push({ $sort: { createdAt: -1, id: -1 } });
+  }
+  pipeline.push({ $skip: (page - 1) * PAGE_SIZE }, { $limit: PAGE_SIZE + 1 });
+
+  const rows = await db.collection('dilemmas').aggregate(pipeline).toArray();
+  const slice = rows.slice(0, PAGE_SIZE);
+  const items = await hydrateDilemmas(slice, req.session.id);
+  return { items, hasMore: rows.length > PAGE_SIZE };
+}));
+
+app.get('/api/dilemmas/:id', auth, wrap(async (req) => {
+  const id = pid(req);
+  const doc = await getDb().collection('dilemmas').findOne({ id, status: 'visible' });
+  if (!doc) bad('Dilemma not found.', 404);
+  const [shaped] = await hydrateDilemmas([doc], req.session.id);
+  return { dilemma: shaped };
+}));
+
+app.post('/api/dilemmas', auth, wrap(async (req) => {
+  requireNotBlocked(req);
+  limit('dilemma-create:' + req.session.id, 6, 15 * 60e3);
+  const body = req.body || {};
+  const title = cleanText(body.title, 8, 180, 'Question / Title');
+  const description = typeof body.description === 'string' && body.description.trim()
+    ? cleanText(body.description, 1, 1500, 'Description')
+    : '';
+  const category = typeof body.category === 'string' && DILEMMA_CAT_SET.has(body.category) ? body.category : '';
+  if (!category) bad('Choose a valid dilemma category.');
+  const optionsText = validateDilemmaOptions(body.options);
+  const allowReasoning = body.allowReasoning !== false;
+  const allowVoteChange = body.allowVoteChange !== false;
+  const hideResultsUntilVote = body.hideResultsUntilVote !== false;
+  const votingDeadline = parseVotingDeadline(body.votingDeadline);
+  const ts = now();
+  const db = getDb();
+
+  let createdDoc;
+  let optionDocs = [];
+  await withTransaction(async (session) => {
+    const id = await nextId('dilemmas', { session });
+    createdDoc = {
+      id,
+      userId: req.session.id,
+      title,
+      description,
+      category,
+      createdAt: ts,
+      updatedAt: ts,
+      status: 'visible',
+      allowVoteChange,
+      allowReasoning,
+      hideResultsUntilVote,
+      votingDeadline,
+    };
+    await db.collection('dilemmas').insertOne(createdDoc, { session });
+    optionDocs = [];
+    for (let i = 0; i < optionsText.length; i++) {
+      const optId = await nextId('dilemma_options', { session });
+      optionDocs.push({ id: optId, dilemmaId: id, optionText: optionsText[i], sortOrder: i });
+    }
+    await db.collection('dilemma_options').insertMany(optionDocs, { session });
+  });
+  return { dilemma: shapeDilemmaDoc(createdDoc, optionDocs, [], 0, req.session.id) };
+}));
+
+app.put('/api/dilemmas/:id', auth, wrap(async (req) => {
+  requireNotBlocked(req);
+  const id = pid(req);
+  const db = getDb();
+  const existing = await db.collection('dilemmas').findOne({ id, status: 'visible' });
+  if (!existing) bad('Dilemma not found.', 404);
+  if (existing.userId !== req.session.id) bad('You can only edit your own dilemmas.', 403);
+
+  const body = req.body || {};
+  const title = cleanText(body.title, 8, 180, 'Question / Title');
+  const description = typeof body.description === 'string' && body.description.trim()
+    ? cleanText(body.description, 1, 1500, 'Description')
+    : '';
+  const category = typeof body.category === 'string' && DILEMMA_CAT_SET.has(body.category) ? body.category : '';
+  if (!category) bad('Choose a valid dilemma category.');
+  const allowReasoning = body.allowReasoning !== false;
+  const allowVoteChange = body.allowVoteChange !== false;
+  const hideResultsUntilVote = body.hideResultsUntilVote !== false;
+  const votingDeadline = body.votingDeadline === null || body.votingDeadline === ''
+    ? null
+    : (body.votingDeadline !== undefined ? parseVotingDeadline(body.votingDeadline) : (existing.votingDeadline || null));
+
+  const voteCount = await db.collection('dilemma_votes').countDocuments({ dilemmaId: id });
+  let nextOptionsText = null;
+  if (Array.isArray(body.options)) {
+    const candidate = validateDilemmaOptions(body.options);
+    const currentOpts = await db.collection('dilemma_options').find({ dilemmaId: id }).sort({ sortOrder: 1, id: 1 }).toArray();
+    const same = currentOpts.length === candidate.length && currentOpts.every((o, i) => o.optionText === candidate[i]);
+    if (!same) {
+      if (voteCount > 0) bad('Voting options cannot be modified once votes have been cast.');
+      nextOptionsText = candidate;
+    }
+  }
+
+  const ts = now();
+  await withTransaction(async (session) => {
+    await db.collection('dilemmas').updateOne(
+      { id },
+      { $set: { title, description, category, allowReasoning, allowVoteChange, hideResultsUntilVote, votingDeadline, updatedAt: ts, editedAt: ts } },
+      { session },
+    );
+    if (nextOptionsText) {
+      await db.collection('dilemma_options').deleteMany({ dilemmaId: id }, { session });
+      const newOpts = [];
+      for (let i = 0; i < nextOptionsText.length; i++) {
+        const optId = await nextId('dilemma_options', { session });
+        newOpts.push({ id: optId, dilemmaId: id, optionText: nextOptionsText[i], sortOrder: i });
+      }
+      await db.collection('dilemma_options').insertMany(newOpts, { session });
+    }
+  });
+  const updated = await db.collection('dilemmas').findOne({ id });
+  const [shaped] = await hydrateDilemmas([updated], req.session.id);
+  return { dilemma: shaped };
+}));
+
+app.delete('/api/dilemmas/:id', auth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  const existing = await db.collection('dilemmas').findOne({ id, status: 'visible' });
+  if (!existing) bad('Dilemma not found.', 404);
+  if (existing.userId !== req.session.id) bad('You can only delete your own dilemmas.', 403);
+  await withTransaction(async (session) => {
+    await db.collection('dilemmas').updateOne({ id }, { $set: { status: 'removed', updatedAt: now() } }, { session });
+    await db.collection('dilemma_reports').updateMany({ dilemmaId: id, status: 'open' }, { $set: { status: 'closed' } }, { session });
+  });
+  return { ok: true };
+}));
+
+app.put('/api/dilemmas/:id/vote', auth, wrap(async (req) => {
+  requireNotBlocked(req);
+  limit('dilemma-vote:' + req.session.id, 30, 60e3);
+  const id = pid(req);
+  const optionId = Number(req.body && req.body.optionId);
+  if (!Number.isInteger(optionId) || optionId < 1) bad('Choose a valid voting option.');
+
+  const db = getDb();
+  const doc = await db.collection('dilemmas').findOne({ id, status: 'visible' });
+  if (!doc) bad('Dilemma not found.', 404);
+  if (doc.userId === req.session.id) bad('You cannot vote on your own dilemma.', 403);
+  if (doc.votingDeadline && now() > doc.votingDeadline) bad('Voting has ended for this dilemma.');
+
+  const option = await db.collection('dilemma_options').findOne({ id: optionId, dilemmaId: id });
+  if (!option) bad('That option does not belong to this dilemma.');
+
+  const existingVote = await db.collection('dilemma_votes').findOne({ dilemmaId: id, userId: req.session.id });
+  let changed = false;
+  if (existingVote) {
+    if (existingVote.optionId === optionId) {
+      const [shapedSame] = await hydrateDilemmas([doc], req.session.id);
+      return { dilemma: shapedSame, changed: false };
+    }
+    if (!doc.allowVoteChange) bad('The creator disabled changing votes on this dilemma.');
+    await db.collection('dilemma_votes').updateOne(
+      { id: existingVote.id },
+      { $set: { optionId, updatedAt: now() } },
+    );
+    changed = true;
+  } else {
+    try {
+      const voteId = await nextId('dilemma_votes');
+      await db.collection('dilemma_votes').insertOne({
+        id: voteId,
+        dilemmaId: id,
+        optionId,
+        userId: req.session.id,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    } catch (error) {
+      if (isDuplicateKey(error)) bad('You have already voted on this dilemma.', 409);
+      throw error;
+    }
+  }
+  const [shaped] = await hydrateDilemmas([doc], req.session.id);
+  return { dilemma: shaped, changed };
+}));
+
+app.get('/api/dilemmas/:id/comments', auth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  const doc = await db.collection('dilemmas').findOne({ id, status: 'visible' }, { projection: { _id: 1, userId: 1 } });
+  if (!doc) bad('Dilemma not found.', 404);
+  const rows = await db.collection('dilemma_comments')
+    .find({ dilemmaId: id, status: 'visible' })
+    .sort({ createdAt: 1, id: 1 })
+    .toArray();
+  const cIds = rows.map((r) => r.id);
+  const rxRows = cIds.length
+    ? await db.collection('dilemma_comment_reactions').find({ commentId: { $in: cIds } }).toArray()
+    : [];
+  const rxByComment = new Map();
+  rxRows.forEach((r) => { if (!rxByComment.has(r.commentId)) rxByComment.set(r.commentId, []); rxByComment.get(r.commentId).push(r); });
+
+  const items = rows.map((r) => {
+    const rxs = rxByComment.get(r.id) || [];
+    const reactions = Object.fromEntries(DILEMMA_COMMENT_REACTIONS.map((t) => [t, rxs.filter((x) => x.reactionType === t).length]));
+    const myRx = rxs.find((x) => x.userId === req.session.id);
+    return {
+      id: r.id,
+      dilemmaId: r.dilemmaId,
+      parentId: r.parentId || null,
+      author: 'Anonymous',
+      content: r.content,
+      createdAt: r.createdAt,
+      mine: r.userId === req.session.id,
+      reactions,
+      myReaction: myRx ? myRx.reactionType : null,
+    };
+  });
+  return { items };
+}));
+
+app.post('/api/dilemmas/:id/comments', auth, wrap(async (req) => {
+  requireNotBlocked(req);
+  limit('dilemma-comment:' + req.session.id, 12, 60e3);
+  const id = pid(req);
+  const db = getDb();
+  const doc = await db.collection('dilemmas').findOne({ id, status: 'visible' });
+  if (!doc) bad('Dilemma not found.', 404);
+  if (!doc.allowReasoning) bad('Anonymous discussion is turned off for this dilemma.');
+
+  const body = req.body || {};
+  const content = cleanText(body.content, 1, 600, 'Comment');
+  let parentId = null;
+  if (body.parentId != null) {
+    const pidNum = Number(body.parentId);
+    if (!Number.isInteger(pidNum) || pidNum < 1) bad('Parent comment not found.', 404);
+    const parent = await db.collection('dilemma_comments').findOne({ id: pidNum, dilemmaId: id, status: 'visible' });
+    if (!parent) bad('Parent comment not found.', 404);
+    parentId = parent.parentId ? parent.parentId : parent.id;
+  }
+
+  const recentDup = await db.collection('dilemma_comments').findOne({
+    dilemmaId: id,
+    userId: req.session.id,
+    content,
+    status: 'visible',
+    createdAt: { $gt: now() - 60e3 },
+  });
+  if (recentDup) bad('You already posted that perspective just a moment ago.');
+
+  const cmId = await nextId('dilemma_comments');
+  const created = {
+    id: cmId,
+    dilemmaId: id,
+    userId: req.session.id,
+    parentId,
+    content,
+    status: 'visible',
+    createdAt: now(),
+  };
+  await db.collection('dilemma_comments').insertOne(created);
+  return {
+    comment: {
+      id: created.id,
+      dilemmaId: id,
+      parentId,
+      author: 'Anonymous',
+      content,
+      createdAt: created.createdAt,
+      mine: true,
+      reactions: { agree: 0, insightful: 0, empathy: 0 },
+      myReaction: null,
+    },
+  };
+}));
+
+app.delete('/api/dilemma-comments/:id', auth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  const existing = await db.collection('dilemma_comments').findOne({ id, status: 'visible' });
+  if (!existing) bad('Comment not found.', 404);
+  if (existing.userId !== req.session.id) bad('You can only delete your own comments.', 403);
+  await withTransaction(async (session) => {
+    await db.collection('dilemma_comments').updateMany({ $or: [{ id }, { parentId: id }] }, { $set: { status: 'removed' } }, { session });
+    await db.collection('dilemma_reports').updateMany({ commentId: id, status: 'open' }, { $set: { status: 'closed' } }, { session });
+  });
+  return { ok: true };
+}));
+
+async function dilemmaCommentReactionSummary(db, commentId, me) {
+  const rxs = await db.collection('dilemma_comment_reactions').find({ commentId }).toArray();
+  const reactions = Object.fromEntries(DILEMMA_COMMENT_REACTIONS.map((t) => [t, rxs.filter((x) => x.reactionType === t).length]));
+  const myRx = rxs.find((x) => x.userId === me);
+  return { reactions, myReaction: myRx ? myRx.reactionType : null };
+}
+
+app.put('/api/dilemma-comments/:id/reaction', auth, wrap(async (req) => {
+  requireNotBlocked(req);
+  limit('dilemma-crx:' + req.session.id, 40, 60e3);
+  const id = pid(req);
+  const reactionType = req.body && req.body.reactionType;
+  if (!DILEMMA_COMMENT_REACTIONS.includes(reactionType)) bad('Invalid reaction type.');
+  const db = getDb();
+  const cm = await db.collection('dilemma_comments').findOne({ id, status: 'visible' });
+  if (!cm) bad('Comment not found.', 404);
+  const existing = await db.collection('dilemma_comment_reactions').findOne({ commentId: id, userId: req.session.id });
+  if (existing) {
+    await db.collection('dilemma_comment_reactions').updateOne({ id: existing.id }, { $set: { reactionType } });
+  } else {
+    try {
+      const rxId = await nextId('dilemma_comment_reactions');
+      await db.collection('dilemma_comment_reactions').insertOne({ id: rxId, commentId: id, userId: req.session.id, reactionType });
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+      await db.collection('dilemma_comment_reactions').updateOne({ commentId: id, userId: req.session.id }, { $set: { reactionType } });
+    }
+  }
+  return dilemmaCommentReactionSummary(db, id, req.session.id);
+}));
+
+app.delete('/api/dilemma-comments/:id/reaction', auth, wrap(async (req) => {
+  const id = pid(req);
+  const db = getDb();
+  await db.collection('dilemma_comment_reactions').deleteOne({ commentId: id, userId: req.session.id });
+  return dilemmaCommentReactionSummary(db, id, req.session.id);
 }));
 
 app.get('/api/admin/daily-questions', adminAuth, wrap(async () => {

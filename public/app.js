@@ -14,11 +14,26 @@ const st = {
   notifFilter: 'all',
   feed: { sort: 'newest', category: 'love' },
   explore: { q: '', category: '', sort: 'newest' },
+  dilemmas: { q: '', category: '', sort: 'latest', scope: 'all' },
   detailSort: 'oldest',
   contactEmail: '',
 };
 let CATS = [];
 let CATMAP = {};
+const DILEMMA_CATS = [
+  { slug: 'relationship', label: 'Relationship', emoji: '💞' },
+  { slug: 'friendship', label: 'Friendship', emoji: '🫂' },
+  { slug: 'family', label: 'Family', emoji: '🏡' },
+  { slug: 'life_career', label: 'Life & Career', emoji: '🧭' },
+  { slug: 'personal_choices', label: 'Personal Choices', emoji: '⚖️' },
+  { slug: 'moral_dilemmas', label: 'Moral Dilemmas', emoji: '🕯️' },
+];
+const DILEMMA_CATMAP = Object.fromEntries(DILEMMA_CATS.map((c) => [c.slug, c]));
+const DILEMMA_CRX = [
+  ['agree', '👍', 'Agree'],
+  ['insightful', '💡', 'Insightful'],
+  ['empathy', '🫂', 'Empathy'],
+];
 let navId = 0;
 const REACTIONS = [['love', '🫶', 'Love'], ['support', '🫂', 'Support'], ['feel_you', '✨', 'Inspiring'], ['haha', '😂', 'Haha'], ['heartbroken', '😔', 'Sad'], ['really', '🙄', 'Annoyed']];
 const REASONS = [
@@ -77,6 +92,7 @@ const ICONS = {
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off': '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 5c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/>',
   shield: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/>',
+  scales: '<path d="M12 3v18"/><path d="M8 21h8"/><path d="M5 7h14"/><path d="M5 7l-3 6a3.5 3.5 0 0 0 7 0L6 7"/><path d="M19 7l-3 6a3.5 3.5 0 0 0 7 0l-3-6"/>',
 };
 function icon(name, size = 20) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -232,11 +248,12 @@ function confirmDialog(title, text, label = 'Delete') {
 
 function reportDialog(type, id) {
   let reason = '';
+  const typeLabel = type === 'dilemma_comment' ? 'comment' : type;
   const details = h('textarea', { class: 'input', rows: 3, maxlength: 300, placeholder: 'Add details (optional)', 'aria-label': 'Report details' });
   const list = h('div', { class: 'radio-list' }, REASONS.map(([v, l]) => h('label', { class: 'radio' },
     h('input', { type: 'radio', name: 'reason', value: v, onchange: () => { reason = v; } }), h('span', {}, l))));
   openModal({
-    title: `Report this ${type}`,
+    title: `Report this ${typeLabel}`,
     content: h('div', {}, list, details),
     actions: [{ label: 'Cancel' }, {
       label: 'Send report', kind: 'primary',
@@ -657,7 +674,7 @@ function communityStatsBar() {
 
 const NAV = [
   ['home', '#/feed', 'Home', 'home'],
-  ['explore', '#/explore', 'Explore', 'compass'],
+  ['dilemmas', '#/dilemmas', 'Dilemmas', 'scales'],
   ['notifications', '#/notifications', 'Notifications', 'bell'],
   ['feedback', '#/feedback', 'Feedback', 'comment'],
   ['settings', '#/settings', 'Settings', 'settings'],
@@ -681,7 +698,7 @@ function shell(active, content) {
     h('span', { class: 'nav-dot', 'data-unread-dot': '1', hidden: st.unread <= 0, 'aria-hidden': 'true' }));
   const topLogout = h('button', { class: 'btn ghost topbar-logout', type: 'button', onclick: () => doLogout(topLogout) }, 'Sign out');
   const bottom = h('nav', { class: 'bottom', 'aria-label': 'Main' },
-    bn('home', '#/feed', 'Home', 'home'), bn('explore', '#/explore', 'Explore', 'compass'),
+    bn('home', '#/feed', 'Home', 'home'), bn('dilemmas', '#/dilemmas', 'Dilemmas', 'scales'),
     h('a', { href: '#/create', class: 'create', 'aria-label': 'Create Confession' }, h('span', { class: 'dot' }, icon('plus', 26)), 'Write'),
     bn('feedback', '#/feedback', 'Feedback', 'comment'), bn('settings', '#/settings', 'Settings', 'settings'));
   const suspendedBanner = st.blocked && h('div', { class: 'notice suspended-banner', role: 'alert' },
@@ -722,9 +739,20 @@ function viewLanding() {
       h('p', { class: 'lead' }, 'Create an anonymous account, then share and revisit your stories.'),
       h('div', { class: 'steps' },
         [['Choose a username', 'Pick any nickname. No real name, email or phone number needed.'],
-         ['Share your story', 'Write your confession and pick a category. Nobody sees who wrote it.'],
-         ['Come back anytime', 'Sign in with your username and password to find your confessions, comments and reactions.']]
+         ['Share stories & dilemmas', 'Publish anonymous confessions or ask the community to weigh in on tough choices.'],
+         ['Vote, react & revisit', 'Vote anonymously on dilemmas, read honest perspectives, and return anytime.']]
           .map(([t, d]) => h('div', { class: 'step' }, h('h3', {}, t), h('p', {}, d))))),
+    h('section', { class: 'section' },
+      h('div', { class: 'dilemma-landing-card' },
+        h('div', { class: 'dilemma-landing-copy' },
+          h('span', { class: 'dq-eyebrow' }, 'New Interactive Feature'),
+          h('h2', {}, 'Anonymous Dilemma'),
+          h('p', { class: 'muted' }, 'One person shares a tough choice. Everyone shares their perspective. Post real-life dilemmas across relationships, career, family, and moral choices—then watch the community vote and discuss anonymously.'),
+          h('div', { class: 'dilemma-landing-tags' },
+            DILEMMA_CATS.map((c) => h('span', { class: 'pill' }, `${c.emoji} ${c.label}`))),
+          h('div', { class: 'hero-actions', style: 'margin-top:1.1rem' },
+            h('a', { class: 'btn primary', href: st.username ? '#/dilemmas' : '#/register', onclick: () => { if (!st.username) st.next = '#/dilemmas'; } }, icon('scales', 18), 'Explore Dilemmas'),
+            h('a', { class: 'btn ghost', href: st.username ? '#/dilemmas/new' : '#/register', onclick: () => { if (!st.username) st.next = '#/dilemmas/new'; } }, icon('plus', 18), 'Create a Dilemma'))))),
     h('section', { class: 'section' }, h('h2', {}, 'Find the story you need'),
       h('p', { class: 'lead' }, `Every confession lives in one of ${CATS.length} categories.`),
       h('div', { class: 'cat-grid' }, CATS.map((c) => h('div', { class: 'cat' }, h('span', { class: 'em' }, c.emoji), h('div', {}, h('strong', {}, c.label), h('span', {}, CAT_BLURB[c.slug] || '')))))),
@@ -899,7 +927,7 @@ function viewAbout() {
         h('h1', { class: 'about-title' }, 'About Afterthought'),
         h('p', { class: 'about-tagline' }, 'A Safe Space for the Things Left Unsaid.'),
         h('p', {}, 'Some thoughts are too personal to share. Some feelings are too difficult to explain. And some stories deserve to be heard without revealing who you are.'),
-        h('p', {}, 'Afterthought is a quiet corner of the internet where you can express your deepest thoughts, share untold stories, and connect with emotions you never knew others felt too.')),
+        h('p', {}, 'Afterthought is a quiet corner of the internet where you can express your deepest thoughts, share untold stories, and weigh in on real-life Anonymous Dilemmas—connecting with perspectives and emotions you never knew others felt too.')),
       h('div', { class: 'about-hero-art' },
         h('img', {
           src: '/about-envelope.jpg',
@@ -987,7 +1015,7 @@ function viewGuidelines() {
           h('p', {}, 'Moderators can\'t respond to posts in real time. If you or someone else is in immediate danger, contact your local emergency services or someone you trust.')),
         h('section', { class: 'guidelines-aside-block' },
           h('h2', {}, icon('flag', 20), 'Reporting'),
-          h('p', {}, 'Use the Report button on any confession or comment. Moderators review reports and remove content that breaches these guidelines.')))),
+          h('p', {}, 'Use the Report button on any confession, dilemma, or comment. Moderators review reports and remove content that breaches these guidelines.')))),
     h('div', { class: 'guidelines-quote-bar' },
       h('blockquote', { class: 'guidelines-quote' },
         h('span', { class: 'about-quote-mark', 'aria-hidden': 'true' }, '“'),
@@ -2007,13 +2035,751 @@ function viewSettings() {
           h('span', { class: 'meta' }, `Anonymous account · @${st.username}`)),
         changeUsername),
       usernameForm),
-    h('section', { class: 'panel' }, h('h2', {}, 'Muted authors'), h('p', {}, 'Confessions from muted authors are hidden from your Feed and Explore.'), mutesSlot),
+    h('section', { class: 'panel' }, h('h2', {}, 'Muted authors'), h('p', {}, 'Confessions and dilemmas from muted authors are hidden from your Feed and Dilemmas.'), mutesSlot),
     passwordDisclosure,
     recoveryDisclosure,
     h('section', { class: 'panel' }, h('h2', {}, 'Your privacy'),
       h('p', {}, 'Your account uses a username and password only. No real name, email or phone number is required. Authentication uses a private, persistent, secure cookie.')),
     h('section', { class: 'panel' }, h('h2', {}, 'Read more'), h('div', { class: 'links' },
       h('a', { class: 'btn ghost', href: '#/guidelines' }, 'Community guidelines'), h('a', { class: 'btn ghost', href: '#/privacy' }, 'Privacy information')))));
+}
+
+/* ---------- Anonymous Dilemma Views ---------- */
+function dilemmaCatPill(slug) {
+  const c = DILEMMA_CATMAP[slug] || { emoji: '⚖️', label: slug };
+  return h('span', { class: 'pill dilemma-cat-pill' }, `${c.emoji} ${c.label}`);
+}
+
+function dilemmaStatusPill(d) {
+  if (d.isExpired) return h('span', { class: 'pill dilemma-status-pill expired' }, 'Voting closed');
+  if (d.votingStatus === 'voted') return h('span', { class: 'pill dilemma-status-pill voted' }, '✓ Voted');
+  if (d.mine) return h('span', { class: 'pill dilemma-status-pill creator' }, 'Your dilemma');
+  return h('span', { class: 'pill dilemma-status-pill open' }, 'Open to vote');
+}
+
+function formatDeadline(ts) {
+  if (!ts) return '';
+  const diff = ts - Date.now();
+  if (diff <= 0) return `Ended ${ago(ts)}`;
+  const hrs = Math.floor(diff / 3600e3);
+  if (hrs < 1) return `Closes in ${Math.max(1, Math.ceil(diff / 60e3))}m`;
+  if (hrs < 48) return `Closes in ${hrs}h`;
+  return `Closes ${new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
+
+function shareDilemma(d) {
+  const url = `${location.origin}/#/dilemma/${d.id}`;
+  const content = h('div', { class: 'share-options' },
+    h('p', { class: 'muted' }, 'Invite friends to weigh in anonymously on this dilemma.'),
+    h('div', { class: 'share-btn-row' },
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+        try { await navigator.clipboard.writeText(url); toast('Dilemma link copied.'); }
+        catch { toast('Copy this link: ' + url); }
+      } }, icon('copy', 18), 'Copy shareable link'),
+      navigator.share && h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
+        try { await navigator.share({ title: d.title, text: 'What would you choose? Vote anonymously on Afterthought.', url }); }
+        catch (e) { if (e.name !== 'AbortError') toast('Copy this link: ' + url); }
+      } }, icon('share', 18), 'Share…')));
+  openModal({ title: 'Share dilemma', content, actions: [{ label: 'Close' }] });
+}
+
+function dilemmaCard(d, { full = false, featuredLabel = '', onGone, onUpdate } = {}) {
+  const root = h('article', { class: 'card dilemma-card' + (featuredLabel ? ' dilemma-featured' : '') });
+  let selectedOptionId = d.myVoteOptionId;
+  let submittingVote = false;
+
+  async function submitVote(ev) {
+    if (ev) ev.preventDefault();
+    if (!selectedOptionId || submittingVote) return;
+    submittingVote = true;
+    paint();
+    try {
+      const res = await api(`/dilemmas/${d.id}/vote`, { method: 'PUT', body: { optionId: selectedOptionId } });
+      d = res.dilemma;
+      selectedOptionId = d.myVoteOptionId;
+      submittingVote = false;
+      paint(true);
+      toast(res.changed ? 'Your anonymous vote was updated.' : 'Vote recorded anonymously.');
+      if (onUpdate) onUpdate(d);
+    } catch (e) {
+      submittingVote = false;
+      paint();
+      fail(e);
+    }
+  }
+
+  async function removeDilemma() {
+    if (!(await confirmDialog('Delete this dilemma?', 'It will be removed along with its votes and anonymous discussion. This cannot be undone.'))) return;
+    try {
+      await api('/dilemmas/' + d.id, { method: 'DELETE' });
+      root.remove();
+      toast('Dilemma deleted.');
+      if (onGone) onGone(d);
+    } catch (e) { fail(e); }
+  }
+
+  function paint(justVoted = false) {
+    const descText = d.description || '';
+    const isLongDesc = !full && chars(descText) > 220;
+    const shownDesc = isLongDesc ? [...descText].slice(0, 220).join('') + '…' : descText;
+    const canInteract = d.canVote && !submittingVote;
+    const needsSubmit = canInteract && selectedOptionId != null && selectedOptionId !== d.myVoteOptionId;
+
+    const optionsWrap = h('div', { class: 'dilemma-options', role: 'radiogroup', 'aria-label': 'Voting options' },
+      d.options.map((opt) => {
+        const isMySavedVote = d.myVoteOptionId === opt.id;
+        const isSelected = selectedOptionId === opt.id;
+        const pct = d.canShowResults && opt.percentage != null ? opt.percentage : 0;
+        return h('button', {
+          type: 'button',
+          role: 'radio',
+          'aria-checked': String(Boolean(isSelected)),
+          disabled: !canInteract,
+          class: [
+            'dilemma-opt',
+            isSelected ? 'selected' : '',
+            isMySavedVote ? 'voted' : '',
+            d.canShowResults ? 'has-results' : '',
+            justVoted ? 'animate-bar' : '',
+          ].filter(Boolean).join(' '),
+          onclick: () => {
+            if (!canInteract) return;
+            selectedOptionId = opt.id;
+            paint();
+          },
+        },
+        d.canShowResults && h('span', { class: 'dilemma-opt-bar', style: `width:${pct}%`, 'aria-hidden': 'true' }),
+        h('span', { class: 'dilemma-opt-main' },
+          h('span', { class: 'dilemma-opt-radio', 'aria-hidden': 'true' }, isSelected ? '●' : '○'),
+          h('span', { class: 'dilemma-opt-text' }, opt.text)),
+        d.canShowResults && h('span', { class: 'dilemma-opt-stats' },
+          h('strong', {}, `${pct}%`),
+          h('span', { class: 'dilemma-opt-count' }, `${opt.votes} ${opt.votes === 1 ? 'vote' : 'votes'}`)));
+      }));
+
+    const voteFooter = h('div', { class: 'dilemma-vote-bar' },
+      needsSubmit && h('button', {
+        type: 'button',
+        class: 'btn primary dilemma-vote-btn',
+        disabled: submittingVote,
+        onclick: submitVote,
+      }, submittingVote ? 'Saving vote…' : (d.myVoteOptionId != null ? 'Update Vote' : 'Submit Vote')),
+      needsSubmit && d.myVoteOptionId != null && h('button', {
+        type: 'button',
+        class: 'btn quiet',
+        onclick: () => { selectedOptionId = d.myVoteOptionId; paint(); },
+      }, 'Cancel'),
+      !d.canShowResults && h('span', { class: 'meta dilemma-hint' }, '🔒 Results unlock as soon as you cast your anonymous vote.'),
+      d.mine && h('span', { class: 'meta dilemma-hint' }, 'Creators view live results and cannot vote on their own dilemma.'),
+      !d.mine && d.myVoteOptionId != null && !needsSubmit && h('span', { class: 'meta dilemma-hint' },
+        d.allowVoteChange && !d.isExpired ? '✓ Your vote is saved. Select another option anytime to change it.' : '✓ Your anonymous vote is locked in.'),
+      d.votingDeadline && h('span', { class: 'meta dilemma-deadline' }, formatDeadline(d.votingDeadline)));
+
+    const titleEl = full
+      ? h('h1', { class: 'dilemma-title full' }, d.title)
+      : h('h2', { class: 'dilemma-title' }, h('a', { href: '#/dilemma/' + d.id, class: 'dilemma-title-link' }, d.title));
+
+    root.replaceChildren(
+      featuredLabel && h('div', { class: 'dilemma-featured-badge' }, h('span', {}, featuredLabel)),
+      h('header', { class: 'card-head dilemma-head' },
+        seal(true),
+        h('div', { class: 'who' },
+          h('strong', {}, 'Anonymous'),
+          h('span', { class: 'meta' }, ago(d.createdAt) + (d.edited ? ' · edited' : ''))),
+        h('div', { class: 'dilemma-pills' },
+          dilemmaStatusPill(d),
+          dilemmaCatPill(d.category))),
+      titleEl,
+      shownDesc && h('p', { class: 'dilemma-desc' }, shownDesc,
+        isLongDesc && [' ', h('a', { class: 'link', href: '#/dilemma/' + d.id }, 'Read full situation')]),
+      optionsWrap,
+      voteFooter,
+      h('div', { class: 'actions dilemma-actions' },
+        h('span', { class: 'act dilemma-total-stat' }, icon('scales', 17), `${d.totalVotes} ${d.totalVotes === 1 ? 'vote' : 'votes'}`),
+        !full
+          ? h('a', { class: 'act', href: '#/dilemma/' + d.id }, icon('comment', 17), `${d.commentsCount} ${d.commentsCount === 1 ? 'perspective' : 'perspectives'}`)
+          : h('span', { class: 'act' }, icon('comment', 17), `${d.commentsCount} ${d.commentsCount === 1 ? 'perspective' : 'perspectives'}`),
+        h('button', { class: 'act', type: 'button', onclick: () => shareDilemma(d) }, icon('share', 17), 'Share'),
+        d.mine
+          ? [h('a', { class: 'act end', href: `#/dilemmas/${d.id}/edit` }, icon('edit', 17), 'Edit'),
+             h('button', { class: 'act', type: 'button', onclick: removeDilemma }, icon('trash', 17), 'Delete')]
+          : h('button', { class: 'act end', type: 'button', onclick: () => reportDialog('dilemma', d.id) }, icon('flag', 17), 'Report')));
+  }
+  paint();
+  return root;
+}
+
+function viewDilemmas() {
+  document.title = 'Anonymous Dilemma — Afterthought';
+  const my = navId;
+  const dm = st.dilemmas;
+  const overviewSlot = h('div', { class: 'dilemma-overview-slot' });
+
+  const emptyMessages = {
+    all: ['No dilemmas found', 'Be the first to share a difficult choice and hear honest perspectives.', ['+ Create a Dilemma', '#/dilemmas/new']],
+    mine: ['You haven\'t created a dilemma yet', 'Share a tough decision and let the community weigh in anonymously.', ['+ Create a Dilemma', '#/dilemmas/new']],
+    voted: ['No votes cast yet', 'Vote on any open dilemma and your private voting history will appear here.', null],
+  };
+
+  function buildEmpty() {
+    const [t, desc, cta] = emptyMessages[dm.scope] || emptyMessages.all;
+    return emptyState(t, desc, cta);
+  }
+
+  let list;
+  const listHolder = h('div');
+  function mountList() {
+    list = storyList((p) => {
+      const q = new URLSearchParams({ page: p, sort: dm.sort, scope: dm.scope });
+      if (dm.category) q.set('category', dm.category);
+      if (dm.q) q.set('q', dm.q);
+      return api('/dilemmas?' + q);
+    }, buildEmpty(), (item, check) => dilemmaCard(item, {
+      onGone: () => { check(); loadOverview(); },
+      onUpdate: () => { if (dm.scope === 'voted') mountList(); },
+    }));
+    listHolder.replaceChildren(list.el);
+    list.reload();
+  }
+
+  async function loadOverview() {
+    if (dm.scope !== 'all' || dm.q || dm.category) {
+      overviewSlot.hidden = true;
+      overviewSlot.replaceChildren();
+      return;
+    }
+    overviewSlot.hidden = false;
+    try {
+      const ov = await api('/dilemmas/overview');
+      if (my !== navId) return;
+      if (dm.scope !== 'all' || dm.q || dm.category) return;
+      const parts = [];
+      if (ov.daily) {
+        parts.push(h('section', { class: 'dilemma-section', 'aria-label': 'Daily Dilemma' },
+          dilemmaCard(ov.daily, {
+            featuredLabel: '✦ Daily Dilemma',
+            onGone: () => { loadOverview(); mountList(); },
+            onUpdate: () => mountList(),
+          })));
+      }
+      const trendingFiltered = (ov.trending || []).filter((t) => !ov.daily || t.id !== ov.daily.id).slice(0, 2);
+      if (trendingFiltered.length) {
+        parts.push(h('section', { class: 'dilemma-section', 'aria-label': 'Trending Dilemmas' },
+          h('div', { class: 'dilemma-sec-head' },
+            h('h2', {}, '🔥 Trending Dilemmas'),
+            h('span', { class: 'meta' }, 'Most active choices right now')),
+          h('div', { class: 'dilemma-trending-grid' },
+            trendingFiltered.map((item) => h('a', { class: 'panel dilemma-mini-card', href: '#/dilemma/' + item.id },
+              h('div', { class: 'dilemma-mini-top' },
+                dilemmaCatPill(item.category),
+                dilemmaStatusPill(item)),
+              h('strong', { class: 'dilemma-mini-title' }, item.title),
+              h('div', { class: 'dilemma-mini-meta meta' },
+                h('span', {}, `${item.totalVotes} ${item.totalVotes === 1 ? 'vote' : 'votes'}`),
+                h('span', {}, '·'),
+                h('span', {}, `${item.commentsCount} ${item.commentsCount === 1 ? 'perspective' : 'perspectives'}`),
+                h('span', {}, '·'),
+                h('span', {}, ago(item.createdAt))))))));
+      }
+      overviewSlot.replaceChildren(...parts);
+      overviewSlot.hidden = parts.length === 0;
+    } catch {
+      overviewSlot.hidden = true;
+    }
+  }
+
+  const searchInput = h('input', {
+    class: 'input',
+    id: 'dilemma-search',
+    name: 'q',
+    type: 'search',
+    maxlength: 100,
+    placeholder: 'Search dilemmas by question or situation…',
+    value: dm.q,
+    'aria-label': 'Search dilemmas',
+  });
+  let searchTimer;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      dm.q = searchInput.value.trim();
+      loadOverview();
+      mountList();
+    }, 280);
+  });
+
+  const scopeTabs = tabBar(
+    [['all', 'All Dilemmas'], ['mine', 'My Dilemmas'], ['voted', 'My Votes']],
+    () => dm.scope,
+    (k) => { dm.scope = k; loadOverview(); mountList(); },
+  );
+
+  const catChips = tabBar(
+    [['', 'All'], ...DILEMMA_CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`])],
+    () => dm.category,
+    (k) => { dm.category = k; loadOverview(); mountList(); },
+    'chips',
+  );
+
+  const sortTabs = tabBar(
+    [['latest', 'Latest'], ['trending', 'Trending'], ['most_voted', 'Most Voted'], ['most_discussed', 'Most Discussed']],
+    () => dm.sort,
+    (k) => { dm.sort = k; mountList(); },
+  );
+
+  const listHeading = h('div', { class: 'dilemma-list-bar' },
+    h('h2', { class: 'dilemma-sec-title' }, 'Community Dilemmas'),
+    sortTabs);
+
+  shell('dilemmas', h('div', { class: 'col explore-clean dilemma-page' },
+    h('header', { class: 'dilemma-hero-head' },
+      h('div', { class: 'dilemma-hero-text' },
+        h('h1', { class: 'explore-title' }, 'Anonymous ', h('span', {}, 'Dilemma'), h('span', { class: 'explore-heart', 'aria-hidden': 'true' }, '⚖️')),
+        h('p', { class: 'explore-lead' }, 'Every choice has a story. What\'s yours?')),
+      h('a', { class: 'btn primary lg dilemma-create-cta', href: '#/dilemmas/new' }, icon('plus', 19), 'Create a Dilemma')),
+    h('div', { class: 'dilemma-controls-bar' },
+      scopeTabs,
+      h('search', { class: 'search dilemma-search-box' }, icon('search', 19), searchInput)),
+    h('div', { class: 'explore-filters', 'aria-label': 'Filter dilemmas by category' }, catChips),
+    overviewSlot,
+    listHeading,
+    listHolder));
+
+  loadOverview();
+  mountList();
+}
+
+async function viewDilemmaCompose(editId = null) {
+  document.title = (editId ? 'Edit Dilemma' : 'Create a Dilemma') + ' — Afterthought';
+  const my = navId;
+  const slot = h('div');
+  shell('dilemmas', h('div', { class: 'col' },
+    h('a', { class: 'back', href: editId ? `#/dilemma/${editId}` : '#/dilemmas' }, icon('arrow-left', 18), editId ? 'Back to dilemma' : 'Back to dilemmas'),
+    h('h1', { class: 'page-title' }, editId ? 'Edit Dilemma' : 'Create a Dilemma'),
+    h('p', { class: 'muted', style: 'margin:-.5rem 0 1.2rem' }, 'One person shares a dilemma. Everyone shares their perspective—100% anonymously.'),
+    slot));
+
+  let existing = null;
+  if (editId) {
+    slot.textContent = 'Loading dilemma…';
+    try {
+      const res = await api('/dilemmas/' + editId);
+      existing = res.dilemma;
+    } catch (e) {
+      fail(e);
+      if (my === navId) location.hash = '#/dilemmas';
+      return;
+    }
+    if (my !== navId) return;
+    if (!existing.mine) {
+      toast('You can only edit your own dilemmas.');
+      location.hash = '#/dilemma/' + editId;
+      return;
+    }
+  }
+
+  let category = existing ? existing.category : 'relationship';
+  let previewing = false;
+  const optionsLocked = Boolean(existing && existing.totalVotes > 0);
+
+  const titleInput = h('input', {
+    class: 'input',
+    id: 'dilemma-title-input',
+    name: 'title',
+    type: 'text',
+    required: true,
+    minlength: 8,
+    maxlength: 180,
+    placeholder: 'e.g., Should I take my dream job abroad if it means leaving someone I love?',
+    value: existing ? existing.title : '',
+  });
+  const titleCount = h('span', { class: 'count' }, '0/180');
+
+  const descInput = h('textarea', {
+    class: 'input',
+    id: 'dilemma-desc-input',
+    name: 'description',
+    rows: 5,
+    maxlength: 1500,
+    placeholder: 'Share the background, context, and why both choices feel difficult (optional)…',
+  });
+  descInput.value = existing ? existing.description : '';
+  const descCount = h('span', { class: 'count' }, '0/1500');
+
+  const catChips = tabBar(
+    DILEMMA_CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`]),
+    () => category,
+    (k) => { category = k; renderPreview(); },
+    'chips',
+  );
+
+  const optionRows = [];
+  const optionsContainer = h('div', { class: 'dilemma-opt-inputs' });
+  const addOptBtn = h('button', { type: 'button', class: 'btn ghost dilemma-add-opt' }, icon('plus', 16), 'Add option');
+
+  function rebuildOptionRows() {
+    optionsContainer.replaceChildren(...optionRows.map((row, idx) => {
+      row.input.placeholder = `Option ${idx + 1}`;
+      row.label.textContent = `Option ${idx + 1}`;
+      row.input.id = `dilemma-opt-${idx + 1}`;
+      row.label.setAttribute('for', row.input.id);
+      row.removeBtn.hidden = optionRows.length <= 2 || optionsLocked;
+      return row.wrap;
+    }));
+    addOptBtn.hidden = optionRows.length >= 4 || optionsLocked;
+  }
+
+  function addOptionInput(initialText = '') {
+    if (optionRows.length >= 4) return;
+    const idx = optionRows.length + 1;
+    const label = h('label', { class: 'sr-only', for: `dilemma-opt-${idx}` }, `Option ${idx}`);
+    const input = h('input', {
+      class: 'input',
+      id: `dilemma-opt-${idx}`,
+      name: `option_${idx}`,
+      type: 'text',
+      required: true,
+      maxlength: 100,
+      disabled: optionsLocked,
+      value: initialText,
+      placeholder: `Option ${idx}`,
+      oninput: () => { errorEl.hidden = true; renderPreview(); },
+    });
+    const removeBtn = h('button', {
+      type: 'button',
+      class: 'btn quiet dilemma-rem-opt',
+      'aria-label': 'Remove option',
+      onclick: () => {
+        if (optionRows.length <= 2 || optionsLocked) return;
+        const pos = optionRows.findIndex((r) => r.input === input);
+        if (pos !== -1) optionRows.splice(pos, 1);
+        rebuildOptionRows();
+        renderPreview();
+      },
+    }, 'Remove');
+    const wrap = h('div', { class: 'dilemma-opt-row' }, label, input, removeBtn);
+    optionRows.push({ wrap, label, input, removeBtn });
+    rebuildOptionRows();
+  }
+
+  const initialOpts = existing && existing.options.length
+    ? existing.options.map((o) => o.text)
+    : ['', ''];
+  initialOpts.forEach((txt) => addOptionInput(txt));
+  addOptBtn.addEventListener('click', () => { addOptionInput(''); optionRows[optionRows.length - 1].input.focus(); renderPreview(); });
+
+  const allowReasoningChk = h('input', { type: 'checkbox', id: 'dlm-allow-reasoning', checked: existing ? existing.allowReasoning : true });
+  const allowVoteChangeChk = h('input', { type: 'checkbox', id: 'dlm-allow-change', checked: existing ? existing.allowVoteChange : true });
+  const hideResultsChk = h('input', { type: 'checkbox', id: 'dlm-hide-results', checked: existing ? existing.hideResultsUntilVote : true });
+
+  function toLocalDatetimeValue(ts) {
+    if (!ts) return '';
+    const d = new Date(ts - new Date(ts).getTimezoneOffset() * 60000);
+    return d.toISOString().slice(0, 16);
+  }
+  const deadlineInput = h('input', {
+    class: 'input',
+    type: 'datetime-local',
+    id: 'dlm-deadline',
+    name: 'votingDeadline',
+    value: existing && existing.votingDeadline ? toLocalDatetimeValue(existing.votingDeadline) : '',
+  });
+  const clearDeadlineBtn = h('button', {
+    type: 'button',
+    class: 'btn quiet',
+    onclick: () => { deadlineInput.value = ''; renderPreview(); },
+  }, 'Clear');
+
+  const previewBox = h('section', { class: 'card dilemma-card dilemma-live-preview', 'aria-label': 'Live preview', hidden: true });
+  function renderPreview() {
+    const t = chars(titleInput.value.trim());
+    const dLen = chars(descInput.value.trim());
+    titleCount.textContent = `${t}/180`;
+    titleCount.classList.toggle('over', t > 180);
+    descCount.textContent = `${dLen}/1500`;
+    descCount.classList.toggle('over', dLen > 1500);
+    if (!previewing) return;
+    const opts = optionRows.map((r) => r.input.value.trim()).filter(Boolean);
+    previewBox.replaceChildren(
+      h('div', { class: 'dilemma-featured-badge' }, h('span', {}, 'Live Preview')),
+      h('header', { class: 'card-head dilemma-head' },
+        seal(true),
+        h('div', { class: 'who' }, h('strong', {}, 'Anonymous'), h('span', { class: 'meta' }, 'just now')),
+        h('div', { class: 'dilemma-pills' },
+          h('span', { class: 'pill dilemma-status-pill open' }, 'Open to vote'),
+          dilemmaCatPill(category))),
+      h('h2', { class: 'dilemma-title' }, titleInput.value.trim() || 'Your dilemma question will appear here…'),
+      descInput.value.trim() && h('p', { class: 'dilemma-desc' }, descInput.value.trim()),
+      h('div', { class: 'dilemma-options' },
+        (opts.length ? opts : ['Option 1', 'Option 2']).map((txt) => h('div', { class: 'dilemma-opt' },
+          h('span', { class: 'dilemma-opt-main' },
+            h('span', { class: 'dilemma-opt-radio' }, '○'),
+            h('span', { class: 'dilemma-opt-text' }, txt))))),
+      h('p', { class: 'meta', style: 'margin-top:.55rem' },
+        `${allowReasoningChk.checked ? 'Anonymous discussion enabled' : 'Discussion off'} · ${allowVoteChangeChk.checked ? 'Vote changes allowed' : 'Votes final'}${deadlineInput.value ? ' · Deadline set' : ''}`));
+  }
+
+  titleInput.addEventListener('input', () => { errorEl.hidden = true; renderPreview(); });
+  descInput.addEventListener('input', () => { errorEl.hidden = true; renderPreview(); });
+  [allowReasoningChk, allowVoteChangeChk, hideResultsChk, deadlineInput].forEach((el) => el.addEventListener('change', renderPreview));
+
+  const previewBtn = h('button', {
+    type: 'button',
+    class: 'btn ghost',
+    'aria-expanded': 'false',
+    onclick: () => {
+      previewing = !previewing;
+      previewBox.hidden = !previewing;
+      previewBtn.setAttribute('aria-expanded', String(previewing));
+      previewBtn.textContent = previewing ? 'Hide Preview' : 'Live Preview';
+      renderPreview();
+    },
+  }, 'Live Preview');
+
+  const errorEl = h('p', { class: 'error', role: 'alert', hidden: true });
+  const submitBtn = h('button', { type: 'submit', class: 'btn primary lg' }, editId ? 'Save Changes' : 'Publish Dilemma');
+
+  const form = h('form', {
+    class: 'panel dilemma-form',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      errorEl.hidden = true;
+      const cleanTitle = titleInput.value.trim();
+      const cleanDesc = descInput.value.trim();
+      const opts = optionRows.map((r) => r.input.value.trim()).filter(Boolean);
+      if (chars(cleanTitle) < 8) {
+        errorEl.textContent = 'Your dilemma question needs at least 8 characters.';
+        errorEl.hidden = false;
+        titleInput.focus();
+        return;
+      }
+      if (!optionsLocked && opts.length < 2) {
+        errorEl.textContent = 'Please provide at least 2 voting options.';
+        errorEl.hidden = false;
+        optionRows[0].input.focus();
+        return;
+      }
+      let deadlineTs = null;
+      if (deadlineInput.value) {
+        const parsed = new Date(deadlineInput.value).getTime();
+        if (!Number.isFinite(parsed) || parsed < Date.now() + 5 * 60e3) {
+          errorEl.textContent = 'Choose a voting deadline at least 5 minutes in the future, or clear it.';
+          errorEl.hidden = false;
+          deadlineInput.focus();
+          return;
+        }
+        deadlineTs = parsed;
+      }
+      submitBtn.disabled = true;
+      try {
+        const payload = {
+          title: cleanTitle,
+          description: cleanDesc,
+          category,
+          ...(optionsLocked ? {} : { options: opts }),
+          allowReasoning: allowReasoningChk.checked,
+          allowVoteChange: allowVoteChangeChk.checked,
+          hideResultsUntilVote: hideResultsChk.checked,
+          votingDeadline: deadlineTs,
+        };
+        const res = editId
+          ? await api('/dilemmas/' + editId, { method: 'PUT', body: payload })
+          : await api('/dilemmas', { method: 'POST', body: payload });
+        toast(editId ? 'Dilemma updated.' : 'Your dilemma is now live!');
+        location.hash = '#/dilemma/' + res.dilemma.id;
+      } catch (ex) {
+        errorEl.textContent = ex.message;
+        errorEl.hidden = false;
+        submitBtn.disabled = false;
+      }
+    },
+  },
+  h('div', { class: 'dilemma-field' },
+    h('div', { class: 'dilemma-label-row' },
+      h('label', { class: 'field-label', for: 'dilemma-title-input' }, 'Question / Title *'),
+      titleCount),
+    titleInput),
+  h('div', { class: 'dilemma-field' },
+    h('div', { class: 'dilemma-label-row' },
+      h('label', { class: 'field-label', for: 'dilemma-desc-input' }, 'Description / Situation (optional)'),
+      descCount),
+    descInput),
+  h('div', { class: 'dilemma-field' },
+    h('span', { class: 'field-label' }, 'Category'),
+    catChips),
+  h('fieldset', { class: 'dilemma-fieldset' },
+    h('legend', { class: 'field-label' }, 'Voting Options (2 to 4)'),
+    optionsLocked && h('p', { class: 'field-hint' }, 'Options are locked because community votes have already been cast.'),
+    optionsContainer,
+    addOptBtn),
+  h('fieldset', { class: 'dilemma-fieldset dilemma-settings-set' },
+    h('legend', { class: 'field-label' }, 'Dilemma Settings'),
+    h('label', { class: 'saved-check', for: 'dlm-allow-reasoning' }, allowReasoningChk, h('span', {}, 'Allow anonymous reasoning and discussion comments')),
+    h('label', { class: 'saved-check', for: 'dlm-allow-change' }, allowVoteChangeChk, h('span', {}, 'Allow voters to change their vote later')),
+    h('label', { class: 'saved-check', for: 'dlm-hide-results' }, hideResultsChk, h('span', {}, 'Hide results until a user casts their vote')),
+    h('div', { class: 'dilemma-deadline-field' },
+      h('label', { class: 'field-label', for: 'dlm-deadline' }, 'Optional voting deadline'),
+      h('div', { class: 'dilemma-deadline-row' }, deadlineInput, clearDeadlineBtn))),
+  errorEl,
+  previewBox,
+  h('div', { class: 'compose-actions' },
+    submitBtn,
+    previewBtn,
+    h('a', { class: 'btn quiet', href: editId ? `#/dilemma/${editId}` : '#/dilemmas' }, 'Cancel')));
+
+  slot.replaceChildren(form);
+  renderPreview();
+  titleInput.focus();
+}
+
+function dilemmaCommentComposer(placeholder, buttonLabel, onSubmit, onCancel) {
+  const ta = h('textarea', { class: 'input', rows: 3, maxlength: 600, placeholder, 'aria-label': placeholder });
+  const cnt = h('span', { class: 'count' }, '0/600');
+  const btn = h('button', { class: 'btn primary', type: 'button', disabled: true }, buttonLabel);
+  const sync = () => {
+    const n = chars(ta.value.trim());
+    cnt.textContent = `${n}/600`;
+    cnt.classList.toggle('over', n > 600);
+    btn.disabled = n < 1 || n > 600;
+  };
+  ta.addEventListener('input', sync);
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      await onSubmit(ta.value.trim());
+      ta.value = '';
+      sync();
+    } catch (e) {
+      fail(e);
+      sync();
+    }
+  });
+  return h('div', { class: 'ccomposer' },
+    ta,
+    h('div', { class: 'row' },
+      cnt,
+      h('span', { class: 'grow' }),
+      onCancel && h('button', { class: 'btn quiet', type: 'button', onclick: onCancel }, 'Cancel'),
+      btn));
+}
+
+function dilemmaCommentEl(cm, replies, dilemmaId, allowReasoning, refresh) {
+  const replySlot = h('div');
+  const rxGroup = h('div', { class: 'dilemma-crx-bar', role: 'group', 'aria-label': 'Comment reactions' },
+    DILEMMA_CRX.map(([key, em, label]) => {
+      const active = cm.myReaction === key;
+      const count = (cm.reactions && cm.reactions[key]) || 0;
+      return h('button', {
+        type: 'button',
+        class: 'dilemma-crx-btn' + (active ? ' on' : ''),
+        'aria-pressed': String(active),
+        onclick: async (ev) => {
+          const b = ev.currentTarget;
+          b.disabled = true;
+          try {
+            const res = active
+              ? await api(`/dilemma-comments/${cm.id}/reaction`, { method: 'DELETE' })
+              : await api(`/dilemma-comments/${cm.id}/reaction`, { method: 'PUT', body: { reactionType: key } });
+            cm.reactions = res.reactions;
+            cm.myReaction = res.myReaction;
+            await refresh();
+          } catch (e) { fail(e); b.disabled = false; }
+        },
+      }, `${em} ${label}`, count > 0 && h('strong', {}, String(count)));
+    }));
+
+  const actions = h('div', { class: 'c-actions dilemma-c-actions' }, rxGroup);
+  if (!cm.parentId && allowReasoning) {
+    actions.append(h('button', {
+      class: 'link',
+      type: 'button',
+      onclick: () => {
+        if (replySlot.firstChild) { replySlot.replaceChildren(); return; }
+        replySlot.replaceChildren(dilemmaCommentComposer('Reply anonymously with your perspective…', 'Reply', async (content) => {
+          await api(`/dilemmas/${dilemmaId}/comments`, { method: 'POST', body: { content, parentId: cm.id } });
+          toast('Reply posted anonymously.');
+          await refresh();
+        }, () => replySlot.replaceChildren()));
+        replySlot.querySelector('textarea')?.focus();
+      },
+    }, 'Reply'));
+  }
+  if (cm.mine) {
+    actions.append(h('button', {
+      class: 'link',
+      type: 'button',
+      onclick: async () => {
+        if (!(await confirmDialog('Delete this perspective?', 'Any replies to it will also be removed.'))) return;
+        try {
+          await api('/dilemma-comments/' + cm.id, { method: 'DELETE' });
+          toast('Comment deleted.');
+          await refresh();
+        } catch (e) { fail(e); }
+      },
+    }, 'Delete'));
+  } else {
+    actions.append(h('button', {
+      class: 'link',
+      type: 'button',
+      onclick: () => reportDialog('dilemma_comment', cm.id),
+    }, 'Report'));
+  }
+
+  return h('div', { class: 'comment dilemma-comment' },
+    h('div', { class: 'c-head' }, seal(true), h('strong', {}, 'Anonymous'), h('span', { class: 'meta' }, ago(cm.createdAt))),
+    h('p', { class: 'c-body' }, cm.content),
+    actions,
+    replySlot,
+    replies.length > 0 && h('div', { class: 'replies' }, replies.map((r) => dilemmaCommentEl(r, [], dilemmaId, allowReasoning, refresh))));
+}
+
+function viewDilemmaDetail(id) {
+  document.title = 'Dilemma — Afterthought';
+  const my = navId;
+  const slot = h('div', {}, h('p', { class: 'muted', role: 'status' }, 'Loading dilemma…'));
+  shell('dilemmas', h('div', { class: 'col' },
+    h('a', { class: 'back', href: '#/dilemmas' }, icon('arrow-left', 18), 'Back to dilemmas'),
+    slot));
+
+  async function loadDetail() {
+    try {
+      const [{ dilemma }, cm] = await Promise.all([
+        api('/dilemmas/' + id),
+        api(`/dilemmas/${id}/comments`),
+      ]);
+      if (my !== navId) return;
+      document.title = `${dilemma.title} — Anonymous Dilemma`;
+      const byParent = {};
+      cm.items.forEach((x) => { (byParent[x.parentId || 0] = byParent[x.parentId || 0] || []).push(x); });
+
+      const discussionSection = h('section', { class: 'comments dilemma-discussion', 'aria-label': 'Anonymous discussion' },
+        h('div', { class: 'comments-head' },
+          h('h2', {}, `Anonymous Perspectives (${cm.items.length})`)),
+        dilemma.allowReasoning
+          ? dilemmaCommentComposer('Share why you voted that way or offer an anonymous perspective…', 'Share Perspective', async (content) => {
+            await api(`/dilemmas/${id}/comments`, { method: 'POST', body: { content } });
+            toast('Perspective shared anonymously.');
+            await loadDetail();
+          })
+          : h('p', { class: 'panel muted' }, 'The creator turned off anonymous comments for this dilemma.'),
+        cm.items.length
+          ? h('div', { class: 'dilemma-comments-list' },
+            (byParent[0] || []).map((topCm) => dilemmaCommentEl(topCm, byParent[topCm.id] || [], id, dilemma.allowReasoning, loadDetail)))
+          : (dilemma.allowReasoning && h('p', { class: 'muted' }, 'No perspectives shared yet. Be the first to explain how you see this choice.')));
+
+      slot.replaceChildren(
+        dilemmaCard(dilemma, {
+          full: true,
+          onGone: () => { location.hash = '#/dilemmas'; },
+          onUpdate: (updated) => { dilemma.commentsCount = updated.commentsCount; },
+        }),
+        discussionSection);
+    } catch (e) {
+      if (my !== navId || e.silent) return;
+      slot.replaceChildren(emptyState('Dilemma not found', 'It may have been deleted or removed by a moderator.', ['Browse Dilemmas', '#/dilemmas']));
+    }
+  }
+  loadDetail();
 }
 
 /* ---------- Router ---------- */
@@ -2026,7 +2792,11 @@ const routes = [
   [/^\/recovery-code$/, () => viewRecoveryCode(), true],
   [/^\/(about|guidelines|privacy|contact)$/, (m) => viewPage(m[1]), true],
   [/^\/feed$/, () => viewFeed()],
-  [/^\/explore$/, () => viewExplore()],
+  [/^\/dilemmas$/, () => viewDilemmas()],
+  [/^\/dilemmas\/new$/, () => viewDilemmaCompose()],
+  [/^\/dilemmas\/(\d+)\/edit$/, (m) => viewDilemmaCompose(Number(m[1]))],
+  [/^\/dilemma\/(\d+)$/, (m) => viewDilemmaDetail(Number(m[1]))],
+  [/^\/explore$/, () => { location.hash = '#/dilemmas'; }],
   [/^\/notifications$/, () => viewNotifications()],
   [/^\/feedback$/, () => viewFeedback()],
   [/^\/user\/([^/]+)$/, (m) => viewUserProfile(decodeURIComponent(m[1]))],
