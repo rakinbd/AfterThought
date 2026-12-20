@@ -708,7 +708,7 @@ function viewLanding() {
   publicShell(h('div', {},
     h('section', { class: 'hero hero-banner' },
       h('div', { class: 'hero-banner-bg', 'aria-hidden': 'true' },
-        h('img', { class: 'hero-banner-img', src: '/hero-banner.jpg', alt: '', decoding: 'async' })),
+        h('img', { class: 'hero-banner-img', src: '/hero-banner.jpg?v=2', alt: '', decoding: 'async' })),
       h('div', { class: 'hero-copy' },
         h('p', { class: 'hero-eyebrow' }, h('span', {}, 'A Home For Untold Stories.')),
         h('h1', {}, 'Some stories are ', h('em', { class: 'hero-accent' }, 'better told'), ' anonymously.'),
