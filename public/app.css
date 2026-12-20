@@ -109,14 +109,6 @@ textarea.input{resize:vertical;line-height:1.5}
   0%,100%{opacity:.78}
   50%{opacity:1}
 }
-.reveal-left{opacity:0;transform:translate3d(-24px,0,0);transition:opacity .55s cubic-bezier(.22,1,.36,1),transform .55s cubic-bezier(.22,1,.36,1)}
-.reveal-left.in-view{opacity:1;transform:translate3d(0,0,0)}
-.steps .reveal-left:nth-child(2),.cat-grid .reveal-left:nth-child(2),.why li.reveal-left:nth-child(2){transition-delay:.08s}
-.steps .reveal-left:nth-child(3),.cat-grid .reveal-left:nth-child(3),.why li.reveal-left:nth-child(3){transition-delay:.16s}
-.cat-grid .reveal-left:nth-child(4),.why li.reveal-left:nth-child(4){transition-delay:.22s}
-.cat-grid .reveal-left:nth-child(5),.why li.reveal-left:nth-child(5){transition-delay:.28s}
-.cat-grid .reveal-left:nth-child(6){transition-delay:.34s}
-.cat-grid .reveal-left:nth-child(7){transition-delay:.4s}
 @media(max-width:760px){
   .hero.hero-banner{flex-direction:column;align-items:stretch;min-height:unset;padding:0;margin:.85rem 0 1.75rem;border-radius:18px;background:#0B080E}
   .hero-banner-bg{position:relative;inset:auto;width:100%;height:auto;overflow:hidden;background:#0B080E}
