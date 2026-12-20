@@ -111,9 +111,8 @@ textarea.input{resize:vertical;line-height:1.5}
 }
 @media(max-width:760px){
   .hero.hero-banner{flex-direction:column;align-items:stretch;min-height:unset;padding:0;margin:.85rem 0 1.75rem;border-radius:18px;background:#0B080E}
-  .hero-banner-bg{position:relative;inset:auto;width:100%;height:clamp(210px,56vw,260px);overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;background:#0B080E;scrollbar-width:none}
-  .hero-banner-bg::-webkit-scrollbar{display:none}
-  .hero-banner-img{display:block;height:100%;width:auto;max-width:none;object-fit:contain}
+  .hero-banner-bg{position:relative;inset:auto;width:100%;height:auto;overflow:hidden;background:#0B080E}
+  .hero-banner-img{display:block;width:100%;height:auto;max-width:100%;object-fit:cover;object-position:center}
   .hero-copy{max-width:none;padding:1.05rem clamp(1rem,4vw,1.35rem) 1.45rem}
   .hero-eyebrow{font-size:clamp(.68rem,2.6vw,.76rem);gap:.55rem;margin-bottom:.8rem;justify-content:center;flex-wrap:nowrap;text-align:center}
   .hero-eyebrow::before,.hero-eyebrow::after{width:18px;flex:none}
