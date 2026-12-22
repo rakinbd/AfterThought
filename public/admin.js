@@ -349,49 +349,151 @@ function locationsView() {
   return slot;
 }
 
+const EXP_BADGE = {
+  great: { emoji: '☀️', label: 'Great' },
+  good: { emoji: '😀', label: 'Good' },
+  okay: { emoji: '😐', label: 'Okay' },
+  poor: { emoji: '🙁', label: 'Needs Work' },
+};
+
 function feedbackView() {
-  let status = 'all'; let page = 1;
+  let status = 'all'; let q = ''; let page = 1; let selectedFb = null;
   const wrap = h('div', { class: 'col-admin' });
+  const searchInp = h('input', { class: 'input', type: 'search', placeholder: 'Search by username or feedback…', 'aria-label': 'Search feedback' });
   const filterSel = h('select', { class: 'input admin-select', 'aria-label': 'Filter feedback' },
-    h('option', { value: 'all' }, 'All feedback'),
+    h('option', { value: 'all' }, 'All Feedback'),
     h('option', { value: 'new' }, 'New'),
     h('option', { value: 'reviewed' }, 'Reviewed'));
+  const detailSlot = h('div');
   const listSlot = h('div', {}, 'Loading feedback…');
+
+  function expPill(exp) {
+    if (!exp) return null;
+    const info = EXP_BADGE[exp] || { emoji: '✨', label: exp };
+    return h('span', { class: 'pill admin-fb-exp-pill exp-' + exp }, `${info.emoji} ${info.label}`);
+  }
+
+  function statusPill(stVal) {
+    return h('span', { class: stVal === 'reviewed' ? 'status-pill-active' : 'pill admin-fb-new-pill' },
+      stVal === 'reviewed' ? 'Reviewed' : 'New');
+  }
+
+  async function toggleReviewed(f) {
+    const nextStatus = f.status === 'reviewed' ? 'new' : 'reviewed';
+    try {
+      await api(`/feedback/${f.id}`, { status: nextStatus }, 'PATCH');
+      f.status = nextStatus;
+      toast(nextStatus === 'reviewed' ? 'Marked as reviewed.' : 'Marked as new.');
+      load();
+    } catch (e) { toast(e.message); }
+  }
+
+  function openFeedbackDetail(f) {
+    selectedFb = f;
+    const expInfo = f.experience ? (EXP_BADGE[f.experience] || { emoji: '✨', label: f.experience }) : null;
+    const fieldCard = (em, title, val) => h('div', { class: 'admin-fb-detail-box' + (val ? '' : ' is-empty') },
+      h('strong', { class: 'admin-fb-detail-label' }, `${em} ${title}`),
+      h('p', { class: 'admin-fb-detail-val' }, val || 'No response provided.'));
+
+    detailSlot.replaceChildren(h('section', { class: 'panel admin-fb-inspector' },
+      h('div', { class: 'admin-head', style: 'margin-bottom:.85rem' },
+        h('div', { class: 'admin-fb-inspector-user' },
+          h('div', { class: 'admin-user-avatar', 'aria-hidden': 'true' }, (f.username || 'A')[0].toUpperCase()),
+          h('div', {},
+            h('div', { class: 'admin-user-head' },
+              h('h2', { style: 'font-size:1.18rem' }, f.username ? `@${f.username}` : 'Anonymous user'),
+              statusPill(f.status),
+              expPill(f.experience)),
+            h('p', { class: 'meta' },
+              `Submitted ${fmtDate(f.createdAt)} (${ago(f.createdAt)})`,
+              f.country ? ` · ${countryFlag(f.countryCode)} ${f.country}` : ''))),
+        h('div', { class: 'row', style: 'margin-top:0' },
+          f.userId && h('button', {
+            class: 'btn ghost',
+            type: 'button',
+            onclick: () => { selectedUserId = f.userId; activeTab = 'users'; load(); },
+          }, 'View User Activity →'),
+          h('button', {
+            class: 'btn ' + (f.status === 'reviewed' ? 'ghost' : 'primary'),
+            type: 'button',
+            onclick: () => toggleReviewed(f),
+          }, f.status === 'reviewed' ? 'Mark as New' : '✓ Mark as Reviewed'),
+          h('button', {
+            class: 'btn quiet',
+            type: 'button',
+            onclick: () => { selectedFb = null; detailSlot.replaceChildren(); },
+          }, 'Close'))),
+      h('div', { class: 'admin-fb-detail-grid' },
+        h('div', { class: 'admin-fb-detail-box' },
+          h('strong', { class: 'admin-fb-detail-label' }, '✨ Overall Experience'),
+          h('p', { class: 'admin-fb-detail-val' }, expInfo ? `${expInfo.emoji} ${expInfo.label}` : 'Not rated')),
+        fieldCard('💗', 'What Did They Like?', f.liked),
+        fieldCard('💡', 'Suggested Improvements', f.improvements),
+        fieldCard('⭐', 'Features They Want to See', f.featureRequests),
+        fieldCard('🐞', 'Problems or Bugs Experienced', f.bugs))));
+    detailSlot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 
   async function loadFb() {
     listSlot.replaceChildren(h('p', { class: 'panel muted' }, 'Loading feedback…'));
     try {
-      const r = await api(`/feedback?status=${status}&page=${page}`);
-      if (!r.items.length) { listSlot.replaceChildren(h('p', { class: 'panel muted' }, 'No feedback submissions yet.')); return; }
+      const r = await api(`/feedback?status=${status}&q=${encodeURIComponent(q)}&page=${page}`);
+      if (!r.items.length) { listSlot.replaceChildren(h('p', { class: 'panel muted' }, 'No feedback submissions found.')); return; }
+
+      const cards = r.items.map((f) => {
+        const teaser = f.liked || f.improvements || f.featureRequests || f.bugs || 'Submitted an overall experience rating.';
+        const shortTeaser = [...teaser].length > 90 ? [...teaser].slice(0, 90).join('') + '…' : teaser;
+        const tags = [
+          f.liked && '💗 Liked',
+          f.improvements && '💡 Improvements',
+          f.featureRequests && '⭐ Feature idea',
+          f.bugs && '🐞 Bug report',
+        ].filter(Boolean);
+
+        return h('article', {
+          class: 'admin-user-card admin-fb-card' + (selectedFb && selectedFb.id === f.id ? ' on' : ''),
+          onclick: (e) => {
+            if (e.target.closest('button')) return;
+            openFeedbackDetail(f);
+          },
+        },
+        h('div', { class: 'admin-user-avatar', 'aria-hidden': 'true' }, (f.username || 'A')[0].toUpperCase()),
+        h('div', { class: 'admin-user-body' },
+          h('div', { class: 'admin-user-head' },
+            h('strong', { class: 'admin-user-name' }, f.username ? `@${f.username}` : 'Anonymous user'),
+            statusPill(f.status),
+            expPill(f.experience)),
+          h('p', { class: 'admin-fb-teaser' }, `“${shortTeaser}”`),
+          tags.length > 0 && h('div', { class: 'admin-user-metrics' }, tags.map((t) => h('span', {}, t))),
+          h('p', { class: 'admin-user-dates' }, `${ago(f.createdAt)} · ${fmtDate(f.createdAt)}`)),
+        h('div', { class: 'admin-user-actions' },
+          h('button', { class: 'btn primary admin-card-btn', type: 'button', onclick: () => openFeedbackDetail(f) }, 'View Feedback →'),
+          h('button', {
+            class: 'btn ghost admin-card-btn',
+            type: 'button',
+            onclick: () => toggleReviewed(f),
+          }, f.status === 'reviewed' ? 'Mark New' : '✓ Reviewed')));
+      });
+
       listSlot.replaceChildren(
-        r.items.map((f) => h('section', { class: 'panel item' },
-          h('div', { class: 'report-top' },
-            h('div', {},
-              h('strong', {}, f.username ? `@${f.username}` : 'Anonymous user'), ' ',
-              h('span', { class: 'pill' }, f.status), ' ',
-              f.experience && h('span', { class: 'pill' }, `Experience: ${f.experience}`)),
-            h('span', { class: 'meta' }, fmtDate(f.createdAt))),
-          f.liked && h('p', {}, h('strong', {}, 'Liked: '), f.liked),
-          f.improvements && h('p', {}, h('strong', {}, 'Improvements: '), f.improvements),
-          f.featureRequests && h('p', {}, h('strong', {}, 'Feature requests: '), f.featureRequests),
-          f.bugs && h('p', {}, h('strong', {}, 'Bugs/Issues: '), f.bugs),
-          h('div', { class: 'row' },
-            h('button', {
-              class: 'btn ' + (f.status === 'reviewed' ? 'ghost' : 'primary'),
-              type: 'button',
-              onclick: async () => {
-                await api(`/feedback/${f.id}`, { status: f.status === 'reviewed' ? 'new' : 'reviewed' }, 'PATCH');
-                toast(f.status === 'reviewed' ? 'Marked as new.' : 'Marked as reviewed.');
-                load();
-              },
-            }, f.status === 'reviewed' ? 'Mark as new' : 'Mark as reviewed')))),
+        h('div', { class: 'admin-user-grid' }, ...cards),
         h('div', { class: 'admin-pager' },
           page > 1 && h('button', { class: 'btn ghost', type: 'button', onclick: () => { page--; loadFb(); } }, '‹ Previous'),
+          h('span', { class: 'pill' }, `Page ${page}`),
           r.hasMore && h('button', { class: 'btn ghost', type: 'button', onclick: () => { page++; loadFb(); } }, 'Load More ›')));
     } catch (e) { listSlot.replaceChildren(h('p', { class: 'panel error' }, e.message)); }
   }
+
+  let timer;
+  searchInp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { q = searchInp.value.trim(); page = 1; loadFb(); }, 250); });
   filterSel.addEventListener('change', () => { status = filterSel.value; page = 1; loadFb(); });
-  wrap.append(h('div', { class: 'admin-filter-bar' }, filterSel), listSlot);
+
+  wrap.append(
+    h('div', { class: 'admin-filter-bar' },
+      h('div', { class: 'search admin-filter-search' }, icon('search', 18), searchInp),
+      filterSel),
+    detailSlot,
+    listSlot);
   loadFb();
   return wrap;
 }

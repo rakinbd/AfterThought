@@ -34,6 +34,15 @@ async function connect() {
     if (error.code !== 48) throw error;
   }
 
+  // Allow duplicate usernames (distinguished by different passwords)
+  try {
+    const accIndexes = await database.collection('accounts').indexes();
+    const uIdx = accIndexes.find((idx) => idx.name === 'usernameKey_1' && idx.unique);
+    if (uIdx) await database.collection('accounts').dropIndex('usernameKey_1');
+  } catch (err) {
+    if (err.codeName !== 'NamespaceNotFound' && err.code !== 26 && err.code !== 27) throw err;
+  }
+
   await Promise.all([
     database.collection('categories').createIndex({ slug: 1 }, { unique: true }),
     database.collection('categories').createIndex({ sort: 1 }),
@@ -77,7 +86,7 @@ async function connect() {
     database.collection('reports').createIndex({ targetType: 1, targetId: 1, reporterId: 1 }, { unique: true }),
     database.collection('reports').createIndex({ status: 1, targetType: 1, targetId: 1 }),
     database.collection('accounts').createIndex({ id: 1 }, { unique: true }),
-    database.collection('accounts').createIndex({ usernameKey: 1 }, { unique: true }),
+    database.collection('accounts').createIndex({ usernameKey: 1 }),
     database.collection('auth_sessions').createIndex({ id: 1 }, { unique: true }),
     database.collection('auth_sessions').createIndex({ tokenHash: 1 }, { unique: true }),
     database.collection('auth_sessions').createIndex({ userId: 1 }),

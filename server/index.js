@@ -362,7 +362,12 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   validatePassword(password);
   if (password !== confirmPassword) bad('Passwords do not match.');
   const db = getDb();
-  if (await db.collection('accounts').findOne({ usernameKey: key }, { projection: { _id: 1 } })) bad('That username is already taken.', 409);
+  const sameNameAccounts = await db.collection('accounts').find({ usernameKey: key }, { projection: { _id: 0, id: 1, passwordHash: 1 } }).toArray();
+  for (const existing of sameNameAccounts) {
+    if (existing.passwordHash && verifySecret(password, existing.passwordHash)) {
+      bad('An account with this username and password already exists. Please choose a different password.', 409);
+    }
+  }
 
   let legacy = null;
   if (legacyToken != null) {
@@ -449,10 +454,15 @@ app.post('/api/auth/login', wrap(async (req, res) => {
     await issueAuthSession(account.id, res);
     return { name: account.username, username: account.username, isAdmin: true };
   }
-  const account = await db.collection('accounts').findOne({ usernameKey: key });
-  if (!verifySecret(password, account ? account.passwordHash : DUMMY_SECRET_HASH)) bad('Username or password is incorrect.', 401);
-  await issueAuthSession(account.id, res);
-  return { name: account.username, username: account.username, isAdmin: false };
+  const candidates = await db.collection('accounts').find({ usernameKey: key }).toArray();
+  let matched = null;
+  for (const acc of candidates) {
+    if (acc.passwordHash && verifySecret(password, acc.passwordHash)) { matched = acc; break; }
+  }
+  if (!candidates.length) verifySecret(password, DUMMY_SECRET_HASH);
+  if (!matched) bad('Username or password is incorrect.', 401);
+  await issueAuthSession(matched.id, res);
+  return { name: matched.username, username: matched.username, isAdmin: false };
 }));
 
 app.post('/api/auth/recover', wrap(async (req, res) => {
@@ -463,9 +473,14 @@ app.post('/api/auth/recover', wrap(async (req, res) => {
   validatePassword(newPassword);
   if (newPassword !== confirmPassword) bad('Passwords do not match.');
   const db = getDb();
-  const account = await db.collection('accounts').findOne({ usernameKey: key });
+  const candidates = await db.collection('accounts').find({ usernameKey: key }).toArray();
   const code = typeof recoveryCode === 'string' && recoveryCode.length <= 128 ? recoveryCode.trim() : '';
-  if (!verifySecret(code, account ? account.recoveryHash : DUMMY_SECRET_HASH)) bad('Username or recovery code is incorrect.', 400);
+  let account = null;
+  for (const acc of candidates) {
+    if (acc.recoveryHash && verifySecret(code, acc.recoveryHash)) { account = acc; break; }
+  }
+  if (!candidates.length) verifySecret(code, DUMMY_SECRET_HASH);
+  if (!account) bad('Username or recovery code is incorrect.', 400);
   await withTransaction(async (session) => {
     await db.collection('accounts').updateOne({ id: account.id }, { $set: { passwordHash: hashSecret(newPassword) } }, { session });
     await db.collection('auth_sessions').deleteMany({ userId: account.id }, { session });
@@ -2503,17 +2518,53 @@ app.get('/api/admin/analytics/locations', adminAuth, wrap(async () => {
 app.get('/api/admin/feedback', adminAuth, wrap(async (req) => {
   const db = getDb();
   const status = req.query.status === 'new' ? 'new' : req.query.status === 'reviewed' ? 'reviewed' : 'all';
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
   const page = pageNumber(req.query.page);
   const match = status === 'all' ? {} : { status };
-  const rows = await db.collection('feedback').aggregate([
+  const pipeline = [
     { $match: match },
+    { $lookup: { from: 'accounts', localField: 'userId', foreignField: 'id', as: 'acc' } },
+    { $unwind: { path: '$acc', preserveNullAndEmptyArrays: true } },
+  ];
+  if (q) {
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = { $regex: escaped, $options: 'i' };
+    pipeline.push({
+      $match: {
+        $or: [
+          { 'acc.username': rx },
+          { liked: rx },
+          { improvements: rx },
+          { featureRequests: rx },
+          { bugs: rx },
+        ],
+      },
+    });
+  }
+  pipeline.push(
     { $sort: { createdAt: -1, id: -1 } },
     { $skip: (page - 1) * 20 },
     { $limit: 21 },
-    { $lookup: { from: 'accounts', localField: 'userId', foreignField: 'id', as: 'acc' } },
-    { $unwind: { path: '$acc', preserveNullAndEmptyArrays: true } },
-    { $project: { _id: 0, id: 1, liked: 1, improvements: 1, featureRequests: 1, bugs: 1, experience: 1, status: 1, createdAt: 1, username: '$acc.username' } },
-  ]).toArray();
+    {
+      $project: {
+        _id: 0,
+        id: 1,
+        userId: 1,
+        liked: 1,
+        improvements: 1,
+        featureRequests: 1,
+        bugs: 1,
+        experience: 1,
+        status: 1,
+        createdAt: 1,
+        reviewedAt: 1,
+        username: '$acc.username',
+        country: '$acc.country',
+        countryCode: '$acc.countryCode',
+      },
+    },
+  );
+  const rows = await db.collection('feedback').aggregate(pipeline).toArray();
   return { items: rows.slice(0, 20), hasMore: rows.length > 20 };
 }));
 
@@ -2761,6 +2812,7 @@ app.get('/api/dilemmas', auth, wrap(async (req) => {
   } else {
     const muted = await db.collection('mutes').find({ sessionId: req.session.id }, { projection: { mutedSessionId: 1 } }).toArray();
     if (muted.length) match.userId = { $nin: muted.map((m) => m.mutedSessionId) };
+    if (!category && !q) match.featuredDate = { $ne: todayIso() };
   }
 
   const recentCutoff = now() - 14 * 24 * 3600e3;

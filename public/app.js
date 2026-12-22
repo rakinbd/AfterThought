@@ -93,6 +93,10 @@ const ICONS = {
   'eye-off': '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 5c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/>',
   shield: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/>',
   scales: '<path d="M12 3v18"/><path d="M8 21h8"/><path d="M5 7h14"/><path d="M5 7l-3 6a3.5 3.5 0 0 0 7 0L6 7"/><path d="M19 7l-3 6a3.5 3.5 0 0 0 7 0l-3-6"/>',
+  send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  'chevron-down': '<path d="M6 9l6 6 6-6"/>',
+  close: '<path d="M18 6L6 18M6 6l12 12"/>',
 };
 function icon(name, size = 20) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -519,7 +523,7 @@ function storyCard(c, { onGone, onUpdate, full = false } = {}) {
              h('button', { class: 'act', type: 'button', onclick: remove }, icon('trash', 18), 'Delete')]
           : [h('button', { class: 'act end', type: 'button', onclick: muteAuthor }, 'Mute'),
              h('button', { class: 'act', type: 'button', onclick: () => reportDialog('confession', c.id) }, icon('flag', 18), 'Report')]),
-      !full && inlineComments,
+      ...(!full ? [inlineComments] : []),
     );
   }
   paint();
@@ -820,8 +824,10 @@ function viewRegister() {
         body: { username: username.input.value, password: password.input.value, confirmPassword: confirm.input.value, legacyToken: legacyToken || undefined },
       });
       endSession();
-      st.name = r.name; st.username = r.username; st.isAdmin = false; st.recoveryCode = r.recoveryCode;
-      location.hash = '#/recovery-code';
+      st.name = r.name; st.username = r.username; st.isAdmin = false; st.recoveryCode = null;
+      refreshUnreadCount();
+      const next = st.next || '#/feed'; st.next = null;
+      location.hash = next;
     } catch (ex) { error.textContent = ex.message; error.hidden = false; submit.disabled = false; }
   } },
   username.label, username.control, password.label, password.control, hint,
@@ -1594,7 +1600,7 @@ function commentComposer(ph, label, submit, cancel, initialValue = '') {
   const renderMenu = () => {
     if (!currentMatches.length) { hideMenu(); return; }
     menu.hidden = false;
-    menu.replaceChildren(currentMatches.map((u, i) => h('button', {
+    menu.replaceChildren(...currentMatches.map((u, i) => h('button', {
       type: 'button',
       role: 'option',
       class: 'mention-opt' + (i === activeIdx ? ' on' : ''),
@@ -1832,19 +1838,196 @@ function viewActivity() {
   loadSummary();
 }
 
+const FEEDBACK_ENVELOPE_SVG = `<svg viewBox="0 0 132 106" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="fbEnvBody" x1="16" y1="22" x2="116" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFD9EC"/>
+      <stop offset=".55" stop-color="#F29AC6"/>
+      <stop offset="1" stop-color="#C85A99"/>
+    </linearGradient>
+    <linearGradient id="fbEnvFlap" x1="20" y1="18" x2="108" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFEAF4"/>
+      <stop offset="1" stop-color="#E783B5"/>
+    </linearGradient>
+    <radialGradient id="fbWax" cx="50%" cy="38%" r="60%">
+      <stop offset="0" stop-color="#FF5D8F"/>
+      <stop offset="1" stop-color="#9E1F52"/>
+    </radialGradient>
+  </defs>
+  <g stroke="#FF9ECF" stroke-width="3" stroke-linecap="round">
+    <line x1="14" y1="24" x2="4" y2="20"/>
+    <line x1="22" y1="13" x2="15" y2="4"/>
+    <line x1="36" y1="10" x2="36" y2="1"/>
+  </g>
+  <g transform="rotate(-11 68 58)">
+    <rect x="20" y="24" width="94" height="62" rx="11" fill="url(#fbEnvBody)" stroke="#FFE5F2" stroke-opacity=".7" stroke-width="1.5"/>
+    <path d="M22 83l34-27M112 83L78 56" stroke="#B64683" stroke-opacity=".45" stroke-width="2" stroke-linecap="round"/>
+    <path d="M21 27l42.5 31.5a6 6 0 0 0 7 0L113 27" fill="url(#fbEnvFlap)" stroke="#FFF0F7" stroke-opacity=".85" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="67" cy="56" r="14" fill="url(#fbWax)" stroke="#6F1036" stroke-opacity=".55" stroke-width="1.5"/>
+    <circle cx="67" cy="56" r="10.5" stroke="#FFADC9" stroke-opacity=".45" stroke-width="1.2"/>
+    <path d="M67 61.5s-5.5-3.4-5.5-6.9a3.1 3.1 0 0 1 5.5-1.9 3.1 3.1 0 0 1 5.5 1.9c0 3.5-5.5 6.9-5.5 6.9z" fill="#FF94B8"/>
+  </g>
+</svg>`;
+
+const FEEDBACK_HEART_SWIRL_SVG = `<svg viewBox="0 0 88 54" fill="none" aria-hidden="true">
+  <path d="M24 28c-6-10-18-6-16 4 1.6 8 15 15 16 15s14-7 16-15c2-10-10-14-16-4zm0 19c16-4 36-10 62-4" stroke="rgba(240,130,190,.48)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
 function viewFeedback() {
-  document.title = 'Feedback — Afterthought';
-  let experience = 'good';
-  const expTabs = tabBar([['great', '🌟 Great'], ['good', '🙂 Good'], ['okay', '😐 Okay'], ['poor', '😕 Needs work']], () => experience, (k) => { experience = k; }, 'chips');
-  const liked = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'What did you enjoy most about Afterthought?', 'aria-label': 'What you liked' });
-  const improvements = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'What could be better?', 'aria-label': 'Suggested improvements' });
-  const featureRequests = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'Any new features you would like to see?', 'aria-label': 'Feature requests' });
-  const bugs = h('textarea', { class: 'input', rows: 2, maxlength: 1000, placeholder: 'Did you run into any bugs or issues?', 'aria-label': 'Problems or bugs' });
+  document.title = 'Share Feedback — Afterthought';
+  let experience = 'great';
+  const EXP_OPTIONS = [
+    ['great', '☀️', 'Great'],
+    ['good', '😀', 'Good'],
+    ['okay', '😐', 'Okay'],
+    ['poor', '🙁', 'Needs Work'],
+  ];
+  const FEATURE_IDEAS = [
+    'Unsent Letters Wall',
+    'Custom Themes & Accents',
+    'Private Bookmark Folders',
+    'Story Threads / Series',
+    'Time Capsule Confessions',
+    'Voice Note Stories',
+    'More Reaction Emojis',
+  ];
+
+  const expRow = h('div', { class: 'fb-exp-grid', role: 'radiogroup', 'aria-labelledby': 'fb-exp-label' });
+  function paintExp() {
+    expRow.replaceChildren(...EXP_OPTIONS.map(([val, em, label]) => {
+      const on = experience === val;
+      return h('button', {
+        type: 'button',
+        role: 'radio',
+        'aria-checked': String(on),
+        class: 'fb-exp-pill' + (on ? ' on' : ''),
+        onclick: () => { experience = val; paintExp(); },
+      },
+      h('span', { class: 'fb-exp-em', 'aria-hidden': 'true' }, em),
+      h('span', { class: 'fb-exp-lbl' }, label),
+      on && h('span', { class: 'fb-exp-check', 'aria-hidden': 'true' }, icon('check', 13)));
+    }));
+  }
+  paintExp();
+
+  function makeCountedField(id, placeholder) {
+    const input = h('textarea', {
+      class: 'fb-textarea',
+      id,
+      rows: 1,
+      maxlength: 300,
+      placeholder,
+    });
+    const counter = h('span', { class: 'fb-counter', 'aria-hidden': 'true' }, '0/300');
+    const sync = () => {
+      const n = chars(input.value);
+      counter.textContent = `${n}/300`;
+      input.style.height = 'auto';
+      input.style.height = Math.min(130, Math.max(26, input.scrollHeight)) + 'px';
+    };
+    input.addEventListener('input', sync);
+    const box = h('div', { class: 'fb-input-wrap', onclick: (e) => { if (e.target === box) input.focus(); } },
+      h('span', { class: 'fb-field-ico', 'aria-hidden': 'true' }, icon('edit', 18)),
+      input,
+      counter);
+    return { input, box, reset: () => { input.value = ''; sync(); } };
+  }
+
+  const likedField = makeCountedField('fb-liked', 'Tell us what you enjoyed most about Afterthought...');
+  const improveField = makeCountedField('fb-improve', 'What could be better?');
+  const bugsField = makeCountedField('fb-bugs', 'Let us know if you faced any issues...');
+
+  const featureInput = h('input', {
+    class: 'fb-text-input',
+    id: 'fb-feature',
+    type: 'text',
+    maxlength: 300,
+    autocomplete: 'off',
+    placeholder: 'Select or type a feature...',
+  });
+  const featureMenu = h('div', { class: 'fb-feature-menu', role: 'listbox', hidden: true });
+  let menuOpen = false;
+  function toggleFeatureMenu(force) {
+    menuOpen = typeof force === 'boolean' ? force : !menuOpen;
+    featureMenu.hidden = !menuOpen;
+    chevronBtn.setAttribute('aria-expanded', String(menuOpen));
+    if (menuOpen) paintFeatureMenu();
+  }
+  function paintFeatureMenu() {
+    const q = featureInput.value.trim().toLowerCase();
+    const filtered = FEATURE_IDEAS.filter((item) => !q || item.toLowerCase().includes(q));
+    const list = filtered.length ? filtered : FEATURE_IDEAS;
+    featureMenu.replaceChildren(...list.map((item) => h('button', {
+      type: 'button',
+      role: 'option',
+      class: 'fb-feature-opt' + (featureInput.value.trim() === item ? ' on' : ''),
+      onmousedown: (e) => {
+        e.preventDefault();
+        featureInput.value = item;
+        toggleFeatureMenu(false);
+      },
+    }, item)));
+  }
+  const chevronBtn = h('button', {
+    type: 'button',
+    class: 'fb-chevron-btn',
+    'aria-label': 'Suggested features',
+    'aria-expanded': 'false',
+    onclick: () => {
+      toggleFeatureMenu();
+      if (menuOpen) featureInput.focus();
+    },
+  }, icon('chevron-down', 18));
+  featureInput.addEventListener('focus', () => toggleFeatureMenu(true));
+  featureInput.addEventListener('input', () => { if (menuOpen) paintFeatureMenu(); });
+  featureInput.addEventListener('blur', () => setTimeout(() => toggleFeatureMenu(false), 150));
+
+  const featureBox = h('div', { class: 'fb-combo-wrap' },
+    h('div', { class: 'fb-input-wrap fb-combo-box' },
+      h('span', { class: 'fb-field-ico fb-grid-ico', 'aria-hidden': 'true' }, icon('grid', 17)),
+      featureInput,
+      chevronBtn),
+    featureMenu);
+
   const error = h('p', { class: 'error', role: 'alert', hidden: true });
-  const submit = h('button', { class: 'btn primary lg', type: 'submit' }, 'Submit Feedback');
+  const submit = h('button', { class: 'btn fb-send-btn', type: 'submit' },
+    icon('send', 18),
+    h('span', {}, 'Send Feedback'),
+    h('span', { 'aria-hidden': 'true' }, '→'));
+
+  function clearAll() {
+    experience = 'great';
+    paintExp();
+    likedField.reset();
+    improveField.reset();
+    featureInput.value = '';
+    bugsField.reset();
+    error.hidden = true;
+  }
+
+  const clearBtn = h('button', {
+    class: 'btn fb-clear-btn',
+    type: 'button',
+    onclick: () => { clearAll(); toast('Cleared.'); },
+  }, icon('trash', 17), h('span', {}, 'Clear All'));
+
+  const envArt = h('div', { class: 'fb-envelope-art', 'aria-hidden': 'true' });
+  envArt.innerHTML = FEEDBACK_ENVELOPE_SVG;
+  const swirlArt = h('div', { class: 'fb-heart-swirl', 'aria-hidden': 'true' });
+  swirlArt.innerHTML = FEEDBACK_HEART_SWIRL_SVG;
+
+  const closeBtn = h('button', {
+    type: 'button',
+    class: 'fb-close-btn',
+    'aria-label': 'Close feedback',
+    onclick: () => {
+      if (history.length > 1) history.back();
+      else location.hash = '#/feed';
+    },
+  }, icon('close', 18));
 
   const form = h('form', {
-    class: 'panel feedback-form',
+    class: 'fb-card',
     onsubmit: async (e) => {
       e.preventDefault();
       error.hidden = true;
@@ -1854,16 +2037,13 @@ function viewFeedback() {
           method: 'POST',
           body: {
             experience,
-            liked: liked.value.trim(),
-            improvements: improvements.value.trim(),
-            featureRequests: featureRequests.value.trim(),
-            bugs: bugs.value.trim(),
+            liked: likedField.input.value.trim(),
+            improvements: improveField.input.value.trim(),
+            featureRequests: featureInput.value.trim(),
+            bugs: bugsField.input.value.trim(),
           },
         });
-        liked.value = '';
-        improvements.value = '';
-        featureRequests.value = '';
-        bugs.value = '';
+        clearAll();
         toast('Thank you! Your feedback has been submitted.');
       } catch (ex) {
         error.textContent = ex.message;
@@ -1873,18 +2053,33 @@ function viewFeedback() {
       }
     },
   },
-  h('label', { class: 'field-label' }, 'Overall experience'), expTabs,
-  h('label', { class: 'field-label' }, 'What did you like?'), liked,
-  h('label', { class: 'field-label' }, 'What improvements would you suggest?'), improvements,
-  h('label', { class: 'field-label' }, 'What features would you like to see?'), featureRequests,
-  h('label', { class: 'field-label' }, 'Any problems or bugs experienced?'), bugs,
-  error,
-  submit);
+  h('header', { class: 'fb-header' },
+    envArt,
+    h('div', { class: 'fb-title-group' },
+      h('h1', { class: 'fb-title' }, 'Share ', h('span', {}, 'Feedback')),
+      h('p', { class: 'fb-subtitle' }, 'Help us make Afterthought better. Your feedback means a lot! ', h('span', { class: 'fb-sub-heart', 'aria-hidden': 'true' }, '💗'))),
+    closeBtn,
+    swirlArt),
+  h('div', { class: 'fb-inner' },
+    h('div', { class: 'fb-group' },
+      h('span', { class: 'fb-label', id: 'fb-exp-label' }, h('span', { class: 'fb-label-em', 'aria-hidden': 'true' }, '✨'), 'Overall Experience'),
+      expRow),
+    h('div', { class: 'fb-group' },
+      h('label', { class: 'fb-label', for: 'fb-liked' }, h('span', { class: 'fb-label-em', 'aria-hidden': 'true' }, '💗'), 'What Did You Like?'),
+      likedField.box),
+    h('div', { class: 'fb-group' },
+      h('label', { class: 'fb-label', for: 'fb-improve' }, h('span', { class: 'fb-label-em', 'aria-hidden': 'true' }, '💡'), 'What Improvements Would You Suggest?'),
+      improveField.box),
+    h('div', { class: 'fb-group' },
+      h('label', { class: 'fb-label', for: 'fb-feature' }, h('span', { class: 'fb-label-em', 'aria-hidden': 'true' }, '⭐'), 'What Features Would You Like to See?'),
+      featureBox),
+    h('div', { class: 'fb-group' },
+      h('label', { class: 'fb-label', for: 'fb-bugs' }, h('span', { class: 'fb-label-em', 'aria-hidden': 'true' }, '🐞'), 'Any Problems or Bugs Experienced?'),
+      bugsField.box),
+    error,
+    h('div', { class: 'fb-actions' }, clearBtn, submit)));
 
-  shell('feedback', h('div', { class: 'col' },
-    h('h1', { class: 'page-title' }, 'Share Feedback'),
-    h('p', { class: 'muted', style: 'margin-bottom:1.1rem' }, 'Help us make Afterthought better. Your feedback goes directly to the team.'),
-    form));
+  shell('feedback', h('div', { class: 'col fb-host' }, form));
 }
 
 async function viewUserProfile(username) {
@@ -2179,7 +2374,7 @@ function dilemmaCard(d, { full = false, featuredLabel = '', onGone, onUpdate } =
       ? h('h1', { class: 'dilemma-title full' }, d.title)
       : h('h2', { class: 'dilemma-title' }, h('a', { href: '#/dilemma/' + d.id, class: 'dilemma-title-link' }, d.title));
 
-    root.replaceChildren(
+    root.replaceChildren(...[
       featuredLabel && h('div', { class: 'dilemma-featured-badge' }, h('span', {}, featuredLabel)),
       h('header', { class: 'card-head dilemma-head' },
         seal(true),
@@ -2203,7 +2398,8 @@ function dilemmaCard(d, { full = false, featuredLabel = '', onGone, onUpdate } =
         d.mine
           ? [h('a', { class: 'act end', href: `#/dilemmas/${d.id}/edit` }, icon('edit', 17), 'Edit'),
              h('button', { class: 'act', type: 'button', onclick: removeDilemma }, icon('trash', 17), 'Delete')]
-          : h('button', { class: 'act end', type: 'button', onclick: () => reportDialog('dilemma', d.id) }, icon('flag', 17), 'Report')));
+          : h('button', { class: 'act end', type: 'button', onclick: () => reportDialog('dilemma', d.id) }, icon('flag', 17), 'Report')),
+    ].filter(Boolean));
   }
   paint();
   return root;
@@ -2258,7 +2454,7 @@ function viewDilemmas() {
         parts.push(h('section', { class: 'dilemma-section', 'aria-label': 'Daily Dilemma' },
           dilemmaCard(ov.daily, {
             featuredLabel: '✦ Daily Dilemma',
-            onGone: () => { loadOverview(); mountList(); },
+            onGone: () => { loadOverview().then(mountList); },
             onUpdate: () => mountList(),
           })));
       }
@@ -2345,8 +2541,7 @@ function viewDilemmas() {
     listHeading,
     listHolder));
 
-  loadOverview();
-  mountList();
+  loadOverview().then(mountList);
 }
 
 async function viewDilemmaCompose(editId = null) {
@@ -2394,17 +2589,6 @@ async function viewDilemmaCompose(editId = null) {
     value: existing ? existing.title : '',
   });
   const titleCount = h('span', { class: 'count' }, '0/180');
-
-  const descInput = h('textarea', {
-    class: 'input',
-    id: 'dilemma-desc-input',
-    name: 'description',
-    rows: 5,
-    maxlength: 1500,
-    placeholder: 'Share the background, context, and why both choices feel difficult (optional)…',
-  });
-  descInput.value = existing ? existing.description : '';
-  const descCount = h('span', { class: 'count' }, '0/1500');
 
   const catChips = tabBar(
     DILEMMA_CATS.map((c) => [c.slug, `${c.emoji} ${c.label}`]),
@@ -2493,11 +2677,8 @@ async function viewDilemmaCompose(editId = null) {
   const previewBox = h('section', { class: 'card dilemma-card dilemma-live-preview', 'aria-label': 'Live preview', hidden: true });
   function renderPreview() {
     const t = chars(titleInput.value.trim());
-    const dLen = chars(descInput.value.trim());
     titleCount.textContent = `${t}/180`;
     titleCount.classList.toggle('over', t > 180);
-    descCount.textContent = `${dLen}/1500`;
-    descCount.classList.toggle('over', dLen > 1500);
     if (!previewing) return;
     const opts = optionRows.map((r) => r.input.value.trim()).filter(Boolean);
     previewBox.replaceChildren(
@@ -2509,7 +2690,7 @@ async function viewDilemmaCompose(editId = null) {
           h('span', { class: 'pill dilemma-status-pill open' }, 'Open to vote'),
           dilemmaCatPill(category))),
       h('h2', { class: 'dilemma-title' }, titleInput.value.trim() || 'Your dilemma question will appear here…'),
-      descInput.value.trim() && h('p', { class: 'dilemma-desc' }, descInput.value.trim()),
+      existing && existing.description && h('p', { class: 'dilemma-desc' }, existing.description),
       h('div', { class: 'dilemma-options' },
         (opts.length ? opts : ['Option 1', 'Option 2']).map((txt) => h('div', { class: 'dilemma-opt' },
           h('span', { class: 'dilemma-opt-main' },
@@ -2520,7 +2701,6 @@ async function viewDilemmaCompose(editId = null) {
   }
 
   titleInput.addEventListener('input', () => { errorEl.hidden = true; renderPreview(); });
-  descInput.addEventListener('input', () => { errorEl.hidden = true; renderPreview(); });
   [allowReasoningChk, allowVoteChangeChk, hideResultsChk, deadlineInput].forEach((el) => el.addEventListener('change', renderPreview));
 
   const previewBtn = h('button', {
@@ -2545,7 +2725,6 @@ async function viewDilemmaCompose(editId = null) {
       e.preventDefault();
       errorEl.hidden = true;
       const cleanTitle = titleInput.value.trim();
-      const cleanDesc = descInput.value.trim();
       const opts = optionRows.map((r) => r.input.value.trim()).filter(Boolean);
       if (chars(cleanTitle) < 8) {
         errorEl.textContent = 'Your dilemma question needs at least 8 characters.';
@@ -2574,7 +2753,7 @@ async function viewDilemmaCompose(editId = null) {
       try {
         const payload = {
           title: cleanTitle,
-          description: cleanDesc,
+          description: existing ? existing.description || '' : '',
           category,
           ...(optionsLocked ? {} : { options: opts }),
           allowReasoning: allowReasoningChk.checked,
@@ -2599,11 +2778,6 @@ async function viewDilemmaCompose(editId = null) {
       h('label', { class: 'field-label', for: 'dilemma-title-input' }, 'Question / Title *'),
       titleCount),
     titleInput),
-  h('div', { class: 'dilemma-field' },
-    h('div', { class: 'dilemma-label-row' },
-      h('label', { class: 'field-label', for: 'dilemma-desc-input' }, 'Description / Situation (optional)'),
-      descCount),
-    descInput),
   h('div', { class: 'dilemma-field' },
     h('span', { class: 'field-label' }, 'Category'),
     catChips),
